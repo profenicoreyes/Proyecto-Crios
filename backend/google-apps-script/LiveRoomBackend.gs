@@ -5,6 +5,8 @@ const CRIOS_LIVE_ROOM_MAX_PARTICIPANTS = 64;
 const CRIOS_LIVE_ROOM_CAPABILITY_MIN_LENGTH = 32;
 const CRIOS_LIVE_ROOM_CAPABILITY_MAX_LENGTH = 256;
 const CRIOS_LIVE_ROOM_EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
+const CRIOS_LIVE_ROOM_LOCK_WAIT_MS = 10000;
+const CRIOS_LIVE_ROOM_BUSY_MESSAGE = 'LiveRoom is busy. Retry shortly.';
 
 const CRIOS_LIVE_ROOM_OPERATIONS = Object.freeze({
   CREATE: 'createLiveRoom',
@@ -554,8 +556,12 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
   if (!validacion.ok) return crearRespuestaLiveRoomRemota(solicitud, false, null, validacion.code, validacion.message, false);
 
   const bloqueo = LockService.getScriptLock();
-  bloqueo.waitLock(10000);
+  let bloqueoTomado = false;
   try {
+    // waitLock lanza si no obtiene el candado: dentro del try se responde JSON reintentable
+    // en lugar de dejar que Apps Script devuelva una página HTML de error sin CORS.
+    bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
+    bloqueoTomado = true;
     const libro = SpreadsheetApp.getActiveSpreadsheet();
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET) return procesarGetLiveRoomRemota(libro, solicitud);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER) return procesarGetRosterLiveRoomRemota(libro, solicitud);
@@ -565,9 +571,10 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.UNSUPPORTED_OPERATION, 'LiveRoom operation is unsupported.', false);
   } catch (error) {
+    if (!bloqueoTomado) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, CRIOS_LIVE_ROOM_BUSY_MESSAGE, true);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom server failure.', true);
   } finally {
-    bloqueo.releaseLock();
+    if (bloqueoTomado) bloqueo.releaseLock();
   }
 }
 

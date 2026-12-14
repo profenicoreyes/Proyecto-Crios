@@ -2,7 +2,7 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var ERROR_CODES = Object.freeze({
     CLIENT_UNAVAILABLE: 'LIVE_ROOM_CLIENT_UNAVAILABLE',
     TRANSPORT_FAILED: 'LIVE_ROOM_TRANSPORT_FAILED',
@@ -123,6 +123,17 @@
       return generated;
     }
 
+    function retryableFailure(response) {
+      return Boolean(response && response.success !== true && response.error && response.error.retryable === true);
+    }
+
+    function normalizedRetryDelays(value) {
+      if (!Array.isArray(value)) return [];
+      return value.filter(function(item){ return Number.isFinite(Number(item)) && Number(item) >= 0; }).map(function(item){ return Math.floor(Number(item)); }).slice(0, 8);
+    }
+
+    function defaultSleep(ms) { return new Promise(function(resolve){ setTimeout(resolve, ms); }); }
+
     function clientUnavailable(requestId) { return result(false, requestId, null, errorPayload(ERROR_CODES.CLIENT_UNAVAILABLE, 'LiveRoom client is not configured.', false, null)); }
 
     async function fetchText(init) {
@@ -166,6 +177,22 @@
       return parseBody(transport.text, request, requestId);
     }
 
+    // Resends the identical request on retryable failures when the caller opts in with
+    // call.retryDelaysMs; without it a single attempt is made, as before.
+    async function executeWithRetry(request, call) {
+      var retryDelays = normalizedRetryDelays(call.retryDelaysMs);
+      var sleepImpl = typeof call.sleepImpl === 'function' ? call.sleepImpl : defaultSleep;
+      var cancelled = typeof call.isCancelled === 'function' ? call.isCancelled : function(){ return false; };
+      var response = await execute(request);
+      for (var attempt = 0; attempt < retryDelays.length && retryableFailure(response); attempt += 1) {
+        if (cancelled()) return response;
+        try { await sleepImpl(retryDelays[attempt]); } catch (ignoreSleep) {}
+        if (cancelled()) return response;
+        response = await execute(request);
+      }
+      return response;
+    }
+
     async function createLiveRoom(campaignId, publicationId, participantId, callOptions) {
       var call = callOptions && typeof callOptions === 'object' ? callOptions : {}; var requestId;
       try { requestId = createRequestId('create', call.requestId); } catch (error) { return clientUnavailable(''); }
@@ -196,7 +223,10 @@
       var request;
       try { request = contract.createJoinLiveRoomRequest({roomId:roomId,participantId:participantId,capabilityToken:capability}, requestId); }
       catch (errorRequest) { return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null)); }
-      var response = await execute(request);
+      // Optional retry resends the exact same request (same requestId, participantId and
+      // capability). The backend replays an already-processed requestId with its stored
+      // response, so a retry after a lost response cannot register a second presence.
+      var response = await executeWithRetry(request, call);
       if (!response.success) return response;
       if (!credentials || typeof credentials.set !== 'function' || credentials.set(roomId, participantId, capability) !== true) {
         return result(false, requestId, null, errorPayload(ERROR_CODES.CAPABILITY_STORAGE_UNAVAILABLE, 'LiveRoom capability could not be stored for this browser session.', false, {joined:true, roomId:roomId}));
@@ -223,7 +253,7 @@
       var request;
       try { request = contract.createGetLiveRoomRequest(roomId, requestId); }
       catch (errorRequest) { return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null)); }
-      return execute(request);
+      return executeWithRetry(request, call);
     }
 
     async function getLiveRoomRoster(roomId, participantId, callOptions) {

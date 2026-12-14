@@ -2,12 +2,13 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.4.0';
+  var VERSION = '1.5.0';
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
   var FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
   var CONTEXT_KEY = 'crios-live-room-player-context-v1';
   var EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
   var REALTIME_SIGNAL_TYPE = 'presence-change';
+  var START_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
   var GAME_STATE_SIGNAL_TYPE = 'game-state-change';
 
   function clone(value) {
@@ -176,6 +177,12 @@
       text(context.participantId));
   }
 
+  function normalizedRetryDelays(value) {
+    if (!Array.isArray(value)) return START_RETRY_DELAYS_MS;
+    var delays = value.filter(function(item){ return Number.isFinite(Number(item)) && Number(item) >= 0; }).map(function(item){ return Math.floor(Number(item)); });
+    return Object.freeze(delays.slice(0, 8));
+  }
+
   function createPlayerController(options) {
     var opts = options && typeof options === 'object' ? options : {};
     var client = opts.client || null;
@@ -192,6 +199,8 @@
     var gameStateReconciliationFactory = opts.gameStateReconciliationFactory || defaultGameStateReconciliationFactory();
     var gameStateStorage = opts.gameStateStorage;
     var onGameStateChange = typeof opts.onGameStateChange === 'function' ? opts.onGameStateChange : defaultGameStateChange;
+    var startRetryDelaysMs = normalizedRetryDelays(opts.startRetryDelaysMs);
+    var sleepImpl = typeof opts.sleepImpl === 'function' ? opts.sleepImpl : function(ms){ return new Promise(function(resolve){ window.setTimeout(resolve, ms); }); };
     var state = baseState(client && typeof client.available === 'function' && client.available() ? 'IDLE' : 'UNAVAILABLE');
     var timer = null;
     var heartbeatInFlight = null;
@@ -472,6 +481,16 @@
     }
 
 
+    // Start-time retries are delegated to the client, which resends the identical request
+    // (same requestId) so backend replay and request accounting see one logical operation.
+    function startRetryOptions(lifecycleGeneration) {
+      return {
+        retryDelaysMs: startRetryDelaysMs,
+        sleepImpl: sleepImpl,
+        isCancelled: function(){ return destroyed || lifecycleGeneration !== presenceRequestGeneration; }
+      };
+    }
+
     function terminalError(error, fallbackCode, fallbackMessage) {
       var value = errorValue(error && error.code || fallbackCode, error && error.message || fallbackMessage);
       var expired = value.code === 'ROOM_EXPIRED';
@@ -502,7 +521,7 @@
       if (!storage || typeof storage.available !== 'function' || storage.available() !== true) return emit({status:'ERROR',busy:false,launch:launch,lastError:errorValue('PLAYER_CONTEXT_STORAGE_UNAVAILABLE','El navegador no puede guardar la conexión de esta partida en la pestaña actual.')});
 
       emit({status:'CHECKING',busy:true,launch:launch,room:null,participantId:null,lastError:null});
-      var checked = await client.getLiveRoom(launch.roomId);
+      var checked = await client.getLiveRoom(launch.roomId, startRetryOptions(lifecycleGeneration));
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration) return getState();
       if (!checked || checked.success !== true || !checked.data || !checked.data.room) {
         return terminalError(checked && checked.error, 'ROOM_UNAVAILABLE', 'La partida en vivo no está disponible.');
@@ -538,7 +557,9 @@
       if (!participantId) return emit({status:'ERROR',busy:false,launch:launch,lastError:errorValue('PLAYER_ID_UNAVAILABLE','No se pudo generar la identidad interna del jugador.')});
 
       emit({status:'JOINING',busy:true,launch:launch,room:checked.data.room,participantId:participantId,lastError:null});
-      var joined = await client.joinLiveRoom(launch.roomId, participantId);
+      // The client retries the exact same join request, so the backend replays it instead of
+      // registering a second presence when an earlier attempt was applied but its response lost.
+      var joined = await client.joinLiveRoom(launch.roomId, participantId, startRetryOptions(lifecycleGeneration));
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration) return getState();
       if (!joined || joined.success !== true || !joined.data || !joined.data.room || !joined.data.presence) {
         return terminalError(joined && joined.error, 'LIVE_ROOM_JOIN_FAILED', 'No se pudo unir el jugador a la partida en vivo.');

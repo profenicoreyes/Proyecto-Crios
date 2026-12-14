@@ -301,6 +301,27 @@ response=call(wireComplete);
 check(response.data.changed===false&&wireContract.validateResponse(response,wireComplete).valid,'backend idempotent completion satisfies browser wire contract');
 check(!requestSheet.rows.flat().join('|').includes(playerOneToken),'request storage contains no capability plaintext');
 
+{
+  const originalLockService=global.LockService;
+  const requestRowsBefore=requestSheet.getLastRow();
+  let busyReleases=0;
+  global.LockService={getScriptLock:()=>({waitLock(){throw new Error('Lock timeout: another process was holding the lock for too long.')},releaseLock(){busyReleases+=1}})};
+  for(const[operation,payload]of[
+    ['getLiveRoomGameState',{roomId,participantId:'host-1',capabilityToken:hostToken}],
+    ['completeLiveRoomMission',{roomId,participantId:'player-1',capabilityToken:playerOneToken,missionId:'energy'}]
+  ]){
+    let busy=null,thrown=null;
+    try{busy=call(request(operation,'busy-'+operation,payload))}catch(error){thrown=error}
+    check(thrown===null,operation+' lock timeout does not escape as an uncaught exception');
+    equal(busy&&busy.success,false,operation+' lock timeout is a failure response');
+    equal(busy&&busy.error&&busy.error.code,'SERVER_ERROR',operation+' lock timeout uses a contract error code');
+    equal(busy&&busy.error&&busy.error.retryable,true,operation+' lock timeout is retryable');
+    equal(busy&&busy.error&&busy.error.message,CRIOS_LIVE_ROOM_BUSY_MESSAGE,operation+' lock timeout reports busy');
+  }
+  equal(busyReleases,0,'unacquired state lock is never released');
+  equal(requestSheet.getLastRow(),requestRowsBefore,'lock timeout writes no request rows');
+  global.LockService=originalLockService;
+}
 check(lockHeld===0,'all state locks released');
 equal(lockWaits,lockReleases,'state locks balanced');
 check(CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER==='getLiveRoomRoster','existing presence operation set preserved');

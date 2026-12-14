@@ -327,8 +327,10 @@ function procesarSolicitudEstadoJuegoLiveRoomRemota(solicitud) {
   }
 
   const bloqueo = LockService.getScriptLock();
-  bloqueo.waitLock(10000);
+  let bloqueoTomado = false;
   try {
+    bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
+    bloqueoTomado = true;
     const libro = SpreadsheetApp.getActiveSpreadsheet();
     if (solicitud.operation === CRIOS_LIVE_ROOM_GAME_STATE_OPERATIONS.GET) {
       return procesarGetEstadoJuegoLiveRoomRemota(libro, solicitud);
@@ -341,10 +343,10 @@ function procesarSolicitudEstadoJuegoLiveRoomRemota(solicitud) {
       false,
       null,
       CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR,
-      'LiveRoom game-state server failure.',
+      bloqueoTomado ? 'LiveRoom game-state server failure.' : CRIOS_LIVE_ROOM_BUSY_MESSAGE,
       true
     );
   } finally {
-    bloqueo.releaseLock();
+    if (bloqueoTomado) bloqueo.releaseLock();
   }
 }

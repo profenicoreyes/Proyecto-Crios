@@ -59,7 +59,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
 
 check(Boolean(api), 'API exported');
-eq(api.version, '1.4.0', 'version');
+eq(api.version, '1.5.0', 'version');
 eq(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 eq(api.contextKey, 'crios-live-room-player-context-v1', 'context key');
 eq(api.expiredMessage, 'Esta sesión finalizó por inactividad.', 'expired message');
@@ -428,8 +428,8 @@ function createDeferred() {
   eq((index.match(/live-room-realtime-transport\.js/g)||[]).length,1,'runtime realtime boundary loaded once');
   eq((index.match(/firebase-live-room-realtime-provider\.js/g)||[]).length,1,'runtime Firebase adapter loaded once');
   eq((index.match(/runtime-live-room-player\.js/g)||[]).length,1,'player module loaded once');
-  check(source.includes("client.getLiveRoom(launch.roomId)"),'source preflights room with GET');
-  check(source.indexOf('client.getLiveRoom(launch.roomId)') < source.indexOf('client.joinLiveRoom(launch.roomId, participantId)'),'GET occurs before join in source');
+  check(source.includes("client.getLiveRoom(launch.roomId,"),'source preflights room with GET');
+  check(source.indexOf('client.getLiveRoom(launch.roomId,') < source.indexOf('client.joinLiveRoom(launch.roomId, participantId,'),'GET occurs before join in source');
   check(source.includes("parseRoomLaunch(window.location && window.location.search || '', crios && crios.runtimeLaunch)"),'bootstrap uses canonical CRIOS runtime launch object');
   check(!source.includes('StudentSession'),'does not reference StudentSession');
   check(!source.includes('sessionData'),'does not reference legacy sessionData');
@@ -441,6 +441,90 @@ function createDeferred() {
   check(source.includes('publishRealtimePresence(launch.roomId);'),'successful player lifecycle publishes realtime invalidation signal');
   check(!source.includes('capabilityToken'),'runtime realtime producer never handles capability token');
   check(source.includes("if (!launch.requested) return false"),'no roomId bootstrap exits before UI/client actions');
+
+  // Start retry: the player delegates getLiveRoom/join retries to the client, which resends
+  // the identical request (same requestId) with 1/2/4/8 s backoff. The retry loop itself is
+  // covered in live-room-remote-client-node.test.js; here the fake client emulates it.
+  async function emulateClientRetry(options, attempt) {
+    let response = await attempt();
+    for (let i = 0; i < options.retryDelaysMs.length && response && response.success !== true && response.error && response.error.retryable === true; i += 1) {
+      if (options.isCancelled()) return response;
+      await options.sleepImpl(options.retryDelaysMs[i]);
+      if (options.isCancelled()) return response;
+      response = await attempt();
+    }
+    return response;
+  }
+  function retryable(code='SERVER_ERROR') { return {success:false,data:null,error:{code,message:code,retryable:true},requestId:'r'}; }
+  {
+    const sleeps = [];
+    const calls = [];
+    const getOptions = [];
+    const joinOptions = [];
+    let getFailures = 2;
+    let joinFailures = 1;
+    let ids = 0;
+    const client = {
+      available: () => true,
+      async getLiveRoom(id, options) { getOptions.push(options); return emulateClientRetry(options, async () => { calls.push(['get', id]); if (getFailures > 0) { getFailures -= 1; return retryable('TRANSPORT_FAILED'); } return successRoom({room:room()}); }); },
+      async joinLiveRoom(id, participantId, options) { joinOptions.push(options); return emulateClientRetry(options, async () => { calls.push(['join', id, participantId]); if (joinFailures > 0) { joinFailures -= 1; return retryable(); } return successRoom({room:room(),presence:presence(participantId)}); }); },
+      async heartbeatLiveRoom(id, participantId) { return successRoom({room:room(),presence:presence(participantId)}); },
+      forgetCapability() { return true; }
+    };
+    const timer = makeTimer();
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> `player-retry-${++ids}`,setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,now:()=>5000,realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-retry',sleepImpl:ms=>{ sleeps.push(ms); return Promise.resolve(); }});
+    const result = await controller.start(launch);
+    eq(result.status, 'ACTIVE', 'retryable get/join failures recover to ACTIVE');
+    eq(JSON.stringify(calls.map(c => c[0])), JSON.stringify(['get','get','get','join','join']), 'get retried twice, join retried once');
+    eq(JSON.stringify(sleeps), JSON.stringify([1000,2000,1000]), 'progressive backoff per step');
+    eq(getOptions.length, 1, 'player issues one logical getLiveRoom');
+    eq(joinOptions.length, 1, 'player issues one logical joinLiveRoom');
+    eq(JSON.stringify(getOptions[0].retryDelaysMs), JSON.stringify([1000,2000,4000,8000]), 'getLiveRoom asks the client for retries');
+    eq(JSON.stringify(joinOptions[0].retryDelaysMs), JSON.stringify([1000,2000,4000,8000]), 'joinLiveRoom asks the client for retries');
+    eq(calls[3][2], calls[4][2], 'join retry keeps the same participant');
+    eq(ids, 1, 'a single participant identity is generated');
+    eq(result.participantId, 'player-retry-1', 'active participant keeps its identity across retries');
+    eq(getOptions[0].isCancelled(), false, 'retry active while starting');
+    controller.destroy();
+    eq(getOptions[0].isCancelled(), true, 'destroy cancels pending start retries');
+  }
+  {
+    const sleeps = [];
+    let gets = 0;
+    const client = {
+      available: () => true,
+      async getLiveRoom(_id, options) { return emulateClientRetry(options, async () => { gets += 1; return retryable('TRANSPORT_FAILED'); }); },
+      async joinLiveRoom() { throw new Error('join must not run'); },
+      async heartbeatLiveRoom() { throw new Error('heartbeat must not run'); },
+      forgetCapability() { return true; }
+    };
+    const timer = makeTimer();
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> 'player-x',setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,sleepImpl:ms=>{ sleeps.push(ms); return Promise.resolve(); }});
+    const result = await controller.start(launch);
+    eq(result.status, 'ERROR', 'persistent retryable failure ends in ERROR after the retry budget');
+    eq(gets, 5, 'one attempt plus four retries');
+    eq(JSON.stringify(sleeps), JSON.stringify([1000,2000,4000,8000]), 'default backoff 1s/2s/4s/8s');
+    eq(result.lastError.code, 'TRANSPORT_FAILED', 'last retryable error surfaced');
+    controller.destroy();
+  }
+  {
+    let gets = 0;
+    const sleeps = [];
+    const client = {
+      available: () => true,
+      async getLiveRoom(_id, options) { return emulateClientRetry(options, async () => { gets += 1; return failure('ROOM_EXPIRED'); }); },
+      async joinLiveRoom() { throw new Error('join must not run'); },
+      async heartbeatLiveRoom() { throw new Error('heartbeat must not run'); },
+      forgetCapability() { return true; }
+    };
+    const timer = makeTimer();
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> 'player-y',setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,sleepImpl:ms=>{ sleeps.push(ms); return Promise.resolve(); }});
+    const result = await controller.start(launch);
+    eq(result.status, 'EXPIRED', 'non-retryable failure is not retried');
+    eq(gets, 1, 'non-retryable get called once');
+    eq(sleeps.length, 0, 'no backoff for non-retryable failure');
+    controller.destroy();
+  }
 
   const doc = fs.readFileSync(path.join(root,'docs','architecture','A4_RUNTIME_LIVE_ROOM_PLAYER_FLOW.md'),'utf8');
   check(doc.includes('StudentSession'),'architecture documents StudentSession separation');

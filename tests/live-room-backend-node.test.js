@@ -340,6 +340,34 @@ const presenceRows = book.getSheetByName('CRIOS_SALA_PRESENCIAS').rows.flat().jo
 check(!presenceRows.includes(token('host')), 'host capability plaintext absent from storage');
 check(!presenceRows.includes(token('player')), 'player capability plaintext absent from storage');
 check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
+
+// Lock contention: waitLock throws after its timeout. The response must stay a JSON,
+// retryable SERVER_ERROR (never an uncaught Apps Script HTML error page), nothing may be
+// written and the lock that was never acquired must not be released.
+{
+  const originalLockService = global.LockService;
+  const rowsBefore = [roomSheet.getLastRow()];
+  let busyReleases = 0;
+  global.LockService = { getScriptLock: () => ({ waitLock() { throw new Error('Lock timeout: another process was holding the lock for too long.'); }, releaseLock() { busyReleases += 1; } }) };
+  for (const [operation, payload] of [
+    ['getLiveRoom', { roomId: 'room-busy' }],
+    ['joinLiveRoom', { roomId: 'room-busy', participantId: 'player-busy', capabilityToken: token('busy') }],
+    ['createLiveRoom', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'host-busy', capabilityToken: token('busy-host') }]
+  ]) {
+    let busy = null;
+    let thrown = null;
+    try { busy = call(request(operation, 'req-busy-' + operation, payload)); } catch (error) { thrown = error; }
+    check(thrown === null, operation + ' lock timeout does not escape as an uncaught exception');
+    equal(busy && busy.success, false, operation + ' lock timeout is a failure response');
+    equal(busy && busy.error && busy.error.code, 'SERVER_ERROR', operation + ' lock timeout uses a contract error code');
+    equal(busy && busy.error && busy.error.retryable, true, operation + ' lock timeout is retryable');
+    equal(busy && busy.error && busy.error.message, CRIOS_LIVE_ROOM_BUSY_MESSAGE, operation + ' lock timeout reports busy');
+  }
+  equal(busyReleases, 0, 'unacquired lock is never released');
+  equal(roomSheet.getLastRow(), rowsBefore[0], 'lock timeout writes no room rows');
+  global.LockService = originalLockService;
+  equal(CRIOS_LIVE_ROOM_LOCK_WAIT_MS, 10000, 'lock wait stays at ten seconds');
+}
 check(lockHeld === 0, 'all LiveRoom locks released');
 check(lockWaits === lockReleases, 'LiveRoom locks balanced');
 

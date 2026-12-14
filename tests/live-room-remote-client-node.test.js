@@ -9,7 +9,7 @@ const token='c'.repeat(64);let calls=[];let lastCapability='';
 const {window}=context();const contract=window.CRIOS_REMOTE_LIVE_ROOM_CONTRACT;const api=window.CRIOS_REMOTE_LIVE_ROOM_CLIENT;
 const fetchImpl=async(_url,init)=>{calls.push(init);const env=JSON.parse(init.body),req=env.liveRoomRequest;lastCapability=req.payload.capabilityToken||'';let data;if(req.operation==='getLiveRoom')data={room:room(req.payload.roomId)};else if(req.operation==='getLiveRoomRoster')data={room:room(req.payload.roomId),roster:roster()};else if(req.operation==='joinLiveRoom')data={room:room(req.payload.roomId),presence:presence(req.payload.roomId,req.payload.participantId,'player')};else if(req.operation==='heartbeatLiveRoom')data={room:room(req.payload.roomId),presence:presence(req.payload.roomId,req.payload.participantId,'player')};else data={room:room('room-created'),presence:presence('room-created',req.payload.participantId,'host')};return {ok:true,status:200,text:async()=>JSON.stringify(response(req,data,null))}};
 let rid=0;const client=api.createClient({contract,endpoint:'https://example.test/exec',fetchImpl,requestIdFactory:op=>'req-'+op+'-'+(++rid),capabilityFactory:()=>token});
-ok(client.available(),'available');ok(Object.isFrozen(client),'client frozen');ok(api.version==='1.2.0','api version');
+ok(client.available(),'available');ok(Object.isFrozen(client),'client frozen');ok(api.version==='1.3.0','api version');
 (async()=>{
 let r=await client.createLiveRoom('campaign-1','pub-1','host-1');ok(r.success,'create success');eq(r.data.room.roomId,'room-created','created room id');ok(lastCapability===token,'create capability sent');ok(!JSON.stringify(r).includes(token),'create result secret-free');ok(calls[0].method==='POST','post transport');eq(Object.keys(JSON.parse(calls[0].body)),['liveRoomRequest'],'dedicated envelope');
 r=await client.heartbeatLiveRoom('room-created','host-1');ok(r.success,'heartbeat uses stored token');ok(lastCapability===token,'stored capability recovered');
@@ -51,6 +51,49 @@ ok(!Object.keys(siblingParent).includes('getCapability'),'parent exposes no capa
 ok(client.createGameStateClient(siblingContext)===null,'missing optional state modules fail closed');
 
 ok(typeof client.getLiveRoomRoster==='function','roster method exposed');ok(!Object.keys(client).includes('deleteLiveRoom'),'no delete method');ok(!Object.keys(client).includes('activateLiveRoom'),'no activate method');ok(!Object.keys(client).includes('deactivateLiveRoom'),'no deactivate method');
+// Idempotent join retry: the first join is applied by the backend but its response is lost.
+// The retry must resend the exact same request so the backend replays it (no second presence).
+{
+  const sent=[];const processed=new Map();let lost=1;const sleeps=[];let cap=0;
+  const replayFetch=async(_url,init)=>{const req=JSON.parse(init.body).liveRoomRequest;sent.push(req);
+    if(req.operation!=='joinLiveRoom')throw new Error('unexpected '+req.operation);
+    const key=req.requestId,body=JSON.stringify(req);
+    if(!processed.has(key))processed.set(key,{body,data:{room:room(req.payload.roomId),presence:presence(req.payload.roomId,req.payload.participantId,'player')}});
+    const stored=processed.get(key);
+    if(stored.body!==body)return {ok:true,status:200,text:async()=>JSON.stringify(response(req,null,{code:'REQUEST_CONFLICT',message:'conflict',retryable:false}))};
+    if(lost>0){lost-=1;throw new TypeError('Failed to fetch');}
+    return {ok:true,status:200,text:async()=>JSON.stringify(response(req,stored.data,null))}};
+  const retryClient=api.createClient({contract,endpoint:'https://example.test/exec',fetchImpl:replayFetch,requestIdFactory:op=>'req-retry-'+op,capabilityFactory:()=>String(++cap).padEnd(64,'k')});
+  const joined=await retryClient.joinLiveRoom('room-r','player-r',{retryDelaysMs:[1000,2000],sleepImpl:ms=>{sleeps.push(ms);return Promise.resolve()}});
+  ok(joined.success,'join recovers after a lost response');
+  eq(sent.length,2,'join sent twice');
+  eq(sent[1].requestId,sent[0].requestId,'retry reuses requestId');
+  eq(sent[1].payload.participantId,sent[0].payload.participantId,'retry reuses participantId');
+  eq(sent[1].payload.capabilityToken,sent[0].payload.capabilityToken,'retry reuses capability');
+  eq(processed.size,1,'backend registered a single join');
+  eq(sleeps,[1000],'one backoff before the retry');
+  eq(cap,1,'capability generated once');
+}
+{
+  let fetches=0;const noRetryFetch=async()=>{fetches+=1;throw new TypeError('Failed to fetch')};
+  const plain=api.createClient({contract,endpoint:'https://example.test/exec',fetchImpl:noRetryFetch,requestIdFactory:op=>'req-plain-'+op,capabilityFactory:()=>token});
+  const r1=await plain.joinLiveRoom('room-p','player-p');
+  ok(!r1.success&&r1.error.retryable===true,'join without retry options fails once as before');eq(fetches,1,'no implicit retry');
+  fetches=0;let cancelled=false;
+  const r2=await plain.joinLiveRoom('room-p','player-q',{retryDelaysMs:[1,1,1],sleepImpl:()=>{cancelled=true;return Promise.resolve()},isCancelled:()=>cancelled});
+  ok(!r2.success,'cancelled retry returns last failure');eq(fetches,1,'cancellation stops further join attempts');
+  fetches=0;const r3=await plain.joinLiveRoom('room-p','player-z',{retryDelaysMs:[0,0,0],sleepImpl:()=>Promise.resolve()});
+  ok(!r3.success,'exhausted retries return failure');eq(fetches,4,'one attempt plus three retries');
+}
+{
+  const sent=[];let fails=2;const sleeps=[];
+  const getFetch=async(_url,init)=>{const req=JSON.parse(init.body).liveRoomRequest;sent.push(req);if(fails>0){fails-=1;throw new TypeError('Failed to fetch')}return {ok:true,status:200,text:async()=>JSON.stringify(response(req,{room:room(req.payload.roomId)},null))}};
+  let n=0;const getClient=api.createClient({contract,endpoint:'https://example.test/exec',fetchImpl:getFetch,requestIdFactory:op=>'req-get-'+(++n),capabilityFactory:()=>token});
+  const got=await getClient.getLiveRoom('room-g',{retryDelaysMs:[1000,2000,4000],sleepImpl:ms=>{sleeps.push(ms);return Promise.resolve()}});
+  ok(got.success,'getLiveRoom recovers after transient failures');eq(sent.length,3,'getLiveRoom sent three times');
+  ok(sent.every(r=>r.requestId===sent[0].requestId),'getLiveRoom retries reuse requestId');eq(n,1,'one requestId generated');eq(sleeps,[1000,2000],'getLiveRoom backoff');
+  fails=1;sent.length=0;const once=await getClient.getLiveRoom('room-g');ok(!once.success,'getLiveRoom without retry options fails once');eq(sent.length,1,'no implicit getLiveRoom retry');
+}
 for(const call of calls){const env=JSON.parse(call.body);ok(Object.keys(env).length===1&&env.liveRoomRequest,'all calls dedicated envelope')}
 
 if(failed){console.error('LIVE_ROOM_REMOTE_CLIENT_TEST_STATUS=FAIL');console.error('LIVE_ROOM_REMOTE_CLIENT_TEST_TOTAL='+total);console.error('LIVE_ROOM_REMOTE_CLIENT_TEST_FAILED='+failed);process.exit(1)}
