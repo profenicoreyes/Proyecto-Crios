@@ -221,6 +221,15 @@ check(res.success, 'exactly ten minutes remains active');
 equal(res.data.room.expiresAt, '2026-08-13T20:26:00.000Z', 'boundary heartbeat renews room');
 
 now = '2026-08-13T20:26:00.001Z';
+{
+  const waitsBefore = lockWaits;
+  const lockFreeExpiredGet = call(request('getLiveRoom', 'req-get-before-expiry-write', { roomId }));
+  equal(lockFreeExpiredGet.error.code, 'ROOM_EXPIRED', 'lock-free get reports logical expiry');
+  equal(leerLiveRoomRemota(book, roomId).room.status, 'active', 'lock-free get does not persist expiry');
+  const lockFreeExpiredRoster = call(request('getLiveRoomRoster', 'req-roster-before-expiry-write', { roomId, participantId: 'host-1', capabilityToken: createReq.payload.capabilityToken }));
+  equal(lockFreeExpiredRoster.error.code, 'ROOM_EXPIRED', 'lock-free roster reports logical expiry');
+  equal(lockWaits, waitsBefore, 'get and roster never wait for the script lock');
+}
 const afterExpiry = request('heartbeatLiveRoom', 'req-hb-expired', { roomId, participantId: 'host-1', capabilityToken: createReq.payload.capabilityToken });
 res = call(afterExpiry);
 equal(res.error.code, 'ROOM_EXPIRED', 'more than ten minutes expires room');
@@ -349,8 +358,12 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   const rowsBefore = [roomSheet.getLastRow()];
   let busyReleases = 0;
   global.LockService = { getScriptLock: () => ({ waitLock() { throw new Error('Lock timeout: another process was holding the lock for too long.'); }, releaseLock() { busyReleases += 1; } }) };
+  // Reads are served without the lock, so contention never turns them into busy errors.
+  const lockFreeGet = call(request('getLiveRoom', 'req-busy-get', { roomId: 'room-busy' }));
+  equal(lockFreeGet && lockFreeGet.error && lockFreeGet.error.code, 'ROOM_UNAVAILABLE', 'getLiveRoom answers while the lock is unavailable');
+  const lockFreeRoster = call(request('getLiveRoomRoster', 'req-busy-roster', { roomId: 'room-busy', participantId: 'host-busy', capabilityToken: token('busy-host') }));
+  equal(lockFreeRoster && lockFreeRoster.error && lockFreeRoster.error.code, 'ROOM_UNAVAILABLE', 'roster answers while the lock is unavailable');
   for (const [operation, payload] of [
-    ['getLiveRoom', { roomId: 'room-busy' }],
     ['joinLiveRoom', { roomId: 'room-busy', participantId: 'player-busy', capabilityToken: token('busy') }],
     ['createLiveRoom', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'host-busy', capabilityToken: token('busy-host') }]
   ]) {

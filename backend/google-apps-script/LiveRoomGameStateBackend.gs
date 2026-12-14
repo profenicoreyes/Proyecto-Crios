@@ -82,7 +82,62 @@ function validarOrdenMisionesEstadoJuegoLiveRoomRemota(missionOrder) {
   return true;
 }
 
+const CRIOS_LIVE_ROOM_MISSION_ORDER_CACHE_PREFIX = 'CRIOS_LR_MISSION_ORDER_';
+const CRIOS_LIVE_ROOM_MISSION_ORDER_CACHE_SECONDS = 21600;
+
+function cacheOrdenMisionesLiveRoomRemota() {
+  try {
+    return typeof CacheService !== 'undefined' && CacheService ? CacheService.getScriptCache() : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function claveCacheOrdenMisionesLiveRoomRemota(room) {
+  const clave = CRIOS_LIVE_ROOM_MISSION_ORDER_CACHE_PREFIX + sha256LiveRoomRemota(room.campaignId + '\n' + room.publicationId);
+  return clave;
+}
+
+function leerOrdenMisionesCacheadoLiveRoomRemota(room) {
+  const cache = cacheOrdenMisionesLiveRoomRemota();
+  if (!cache) return null;
+  try {
+    const texto = cache.get(claveCacheOrdenMisionesLiveRoomRemota(room));
+    if (!texto) return null;
+    const guardado = JSON.parse(texto);
+    if (!guardado || guardado.campaignId !== room.campaignId || guardado.publicationId !== room.publicationId ||
+        !validarOrdenMisionesEstadoJuegoLiveRoomRemota(guardado.missionOrder)) return null;
+    return guardado.missionOrder.slice();
+  } catch (error) {
+    return null;
+  }
+}
+
+function guardarOrdenMisionesCacheadoLiveRoomRemota(room, missionOrder) {
+  const cache = cacheOrdenMisionesLiveRoomRemota();
+  if (!cache) return;
+  try {
+    cache.put(
+      claveCacheOrdenMisionesLiveRoomRemota(room),
+      JSON.stringify({campaignId: room.campaignId, publicationId: room.publicationId, missionOrder: missionOrder}),
+      CRIOS_LIVE_ROOM_MISSION_ORDER_CACHE_SECONDS
+    );
+  } catch (error) {
+    // La caché es solo una optimización: si falla se vuelve a verificar la publicación.
+  }
+}
+
+// Las publicaciones son inmutables: el orden de misiones verificado se guarda en caché para
+// no releer y verificar la publicación completa en cada consulta del estado de juego.
 function resolverOrdenMisionesEstadoJuegoLiveRoomRemota(libro, room) {
+  const cacheado = leerOrdenMisionesCacheadoLiveRoomRemota(room);
+  if (cacheado) return {ok: true, missionOrder: cacheado};
+  const resuelto = resolverOrdenMisionesVerificadoLiveRoomRemota(libro, room);
+  if (resuelto.ok) guardarOrdenMisionesCacheadoLiveRoomRemota(room, resuelto.missionOrder);
+  return resuelto;
+}
+
+function resolverOrdenMisionesVerificadoLiveRoomRemota(libro, room) {
   if (typeof leerPublicacionVerificadaRemota !== 'function') {
     return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, message: 'Publication resolver is unavailable.'};
   }
@@ -250,11 +305,12 @@ function autorizarParticipanteEstadoJuegoLiveRoomRemota(libro, payload, role) {
   return {ok: true, presence: almacenada.presence};
 }
 
-function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, role) {
+function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, role, soloLectura) {
   const estadoRoom = expirarSiCorrespondeLiveRoomRemota(
     libro,
     leerLiveRoomRemota(libro, solicitud.payload.roomId),
-    nowIso
+    nowIso,
+    soloLectura === true
   );
   if (estadoRoom.unavailable) {
     return {ok: false, response: crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false)};
@@ -275,7 +331,7 @@ function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, rol
 
 function procesarGetEstadoJuegoLiveRoomRemota(libro, solicitud) {
   const nowIso = ahoraIsoLiveRoomRemota();
-  const contexto = resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, null);
+  const contexto = resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, null, true);
   if (!contexto.ok) return contexto.response;
   const gameState = obtenerEstadoJuegoLiveRoomRemota(libro, contexto.room, contexto.missionOrder);
   return crearRespuestaLiveRoomRemota(solicitud, true, {gameState: gameState});
@@ -326,15 +382,21 @@ function procesarSolicitudEstadoJuegoLiveRoomRemota(solicitud) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, validacion.code, validacion.message, false);
   }
 
+  // La lectura del estado de juego no escribe: se atiende sin esperar el candado global.
+  if (solicitud.operation === CRIOS_LIVE_ROOM_GAME_STATE_OPERATIONS.GET) {
+    try {
+      return procesarGetEstadoJuegoLiveRoomRemota(SpreadsheetApp.getActiveSpreadsheet(), solicitud);
+    } catch (error) {
+      return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom game-state server failure.', true);
+    }
+  }
+
   const bloqueo = LockService.getScriptLock();
   let bloqueoTomado = false;
   try {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
     const libro = SpreadsheetApp.getActiveSpreadsheet();
-    if (solicitud.operation === CRIOS_LIVE_ROOM_GAME_STATE_OPERATIONS.GET) {
-      return procesarGetEstadoJuegoLiveRoomRemota(libro, solicitud);
-    }
     const requestHash = hashSolicitudLiveRoomRemota(solicitud);
     return procesarCompletarMisionLiveRoomRemota(libro, solicitud, requestHash);
   } catch (error) {

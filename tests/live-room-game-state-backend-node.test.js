@@ -306,8 +306,9 @@ check(!requestSheet.rows.flat().join('|').includes(playerOneToken),'request stor
   const requestRowsBefore=requestSheet.getLastRow();
   let busyReleases=0;
   global.LockService={getScriptLock:()=>({waitLock(){throw new Error('Lock timeout: another process was holding the lock for too long.')},releaseLock(){busyReleases+=1}})};
+  const lockFreeState=call(request('getLiveRoomGameState','busy-lock-free-get',{roomId,participantId:'host-1',capabilityToken:hostToken}));
+  check(!(lockFreeState&&lockFreeState.error&&lockFreeState.error.message===CRIOS_LIVE_ROOM_BUSY_MESSAGE),'state read is served while the lock is unavailable');
   for(const[operation,payload]of[
-    ['getLiveRoomGameState',{roomId,participantId:'host-1',capabilityToken:hostToken}],
     ['completeLiveRoomMission',{roomId,participantId:'player-1',capabilityToken:playerOneToken,missionId:'energy'}]
   ]){
     let busy=null,thrown=null;
@@ -323,6 +324,43 @@ check(!requestSheet.rows.flat().join('|').includes(playerOneToken),'request stor
   global.LockService=originalLockService;
 }
 check(lockHeld===0,'all state locks released');
+
+// Verified mission order is cached per immutable publication, and state reads skip the lock.
+{
+  const store=new Map();
+  let reads=0;
+  const originalCache=global.CacheService,originalReader=global.leerPublicacionVerificadaRemota;
+  global.CacheService={getScriptCache:()=>({get:key=>store.has(key)?store.get(key):null,put:(key,value)=>{store.set(key,value)}})};
+  global.leerPublicacionVerificadaRemota=(book,publicationId)=>{reads+=1;return originalReader(book,publicationId)};
+  now='2026-08-20T10:00:00.000Z';
+  let created=call(request('createLiveRoom','cache-create',{campaignId:'campaign-1',publicationId:'pub-1',participantId:'host-cache',capabilityToken:token('host-cache')}));
+  check(created.success,'cache room created');
+  const cacheRoom=created.data.room.roomId;
+  const readsAfterCreate=reads,waitsBefore=lockWaits;
+  const first=call(request('getLiveRoomGameState','cache-get-1',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
+  const second=call(request('getLiveRoomGameState','cache-get-2',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
+  check(first.success&&second.success,'cached state reads succeed');
+  equal(second.data.gameState,first.data.gameState,'cached state read returns the same state');
+  equal(reads-readsAfterCreate,1,'publication verified once for repeated state reads');
+  equal(lockWaits,waitsBefore,'state reads never wait for the script lock');
+  equal(store.size,1,'one mission-order cache entry');
+  const cached=JSON.parse(Array.from(store.values())[0]);
+  equal(cached.missionOrder,order,'cache stores the verified mission order');
+  check(!Array.from(store.keys())[0].includes('pub-1'),'cache key is hashed');
+  store.set(Array.from(store.keys())[0],'{not json');
+  const recovered=call(request('getLiveRoomGameState','cache-get-3',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
+  check(recovered.success,'corrupt cache entry falls back to verification');
+  equal(reads-readsAfterCreate,2,'corrupt cache entry triggers one fresh verification');
+  store.set(Array.from(store.keys())[0],JSON.stringify({campaignId:'other',publicationId:'pub-1',missionOrder:['energy']}));
+  const mismatched=call(request('getLiveRoomGameState','cache-get-4',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
+  equal(mismatched.data.gameState.campaignId,'campaign-1','mismatched cache entry is ignored');
+  equal(reads-readsAfterCreate,3,'mismatched cache entry triggers fresh verification');
+  global.CacheService={getScriptCache:()=>{throw new Error('cache down')}};
+  const noCache=call(request('getLiveRoomGameState','cache-get-5',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
+  check(noCache.success,'state read works when the cache service fails');
+  global.CacheService=originalCache;
+  global.leerPublicacionVerificadaRemota=originalReader;
+}
 equal(lockWaits,lockReleases,'state locks balanced');
 check(CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER==='getLiveRoomRoster','existing presence operation set preserved');
 check(typeof procesarGetRosterLiveRoomRemota==='function','existing roster backend preserved');

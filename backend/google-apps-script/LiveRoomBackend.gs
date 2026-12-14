@@ -422,11 +422,13 @@ function crearPresenciaSnapshotLiveRoomRemota(roomId, participantId, role, joine
   };
 }
 
-function expirarSiCorrespondeLiveRoomRemota(libro, almacenada, nowIso) {
+function expirarSiCorrespondeLiveRoomRemota(libro, almacenada, nowIso, soloLectura) {
   if (!almacenada) return {unavailable: true};
   const room = almacenada.room;
   if (room.status === 'expired' || Date.parse(nowIso) > Date.parse(room.expiresAt)) {
-    if (room.status !== 'expired') {
+    // Las lecturas sin candado informan la expiración pero no la persisten: la próxima
+    // escritura con candado (join, heartbeat, create) la registra.
+    if (room.status !== 'expired' && soloLectura !== true) {
       room.status = 'expired';
       escribirLiveRoomRemota(libro, room);
     }
@@ -518,7 +520,7 @@ function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
 
 function procesarGetLiveRoomRemota(libro, solicitud) {
   const nowIso = ahoraIsoLiveRoomRemota();
-  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso, true);
   if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
   if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
   return crearRespuestaLiveRoomRemota(solicitud, true, {room: estado.room});
@@ -526,7 +528,7 @@ function procesarGetLiveRoomRemota(libro, solicitud) {
 
 function procesarGetRosterLiveRoomRemota(libro, solicitud) {
   const nowIso = ahoraIsoLiveRoomRemota();
-  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso, true);
   if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
   if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
 
@@ -555,6 +557,19 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
   const validacion = validarSolicitudLiveRoomRemota(solicitud);
   if (!validacion.ok) return crearRespuestaLiveRoomRemota(solicitud, false, null, validacion.code, validacion.message, false);
 
+  // Las lecturas no modifican la planilla: se atienden sin esperar el candado global para
+  // no hacer fila detrás de las escrituras de los demás participantes.
+  if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET ||
+      solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER) {
+    try {
+      const libroLectura = SpreadsheetApp.getActiveSpreadsheet();
+      if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET) return procesarGetLiveRoomRemota(libroLectura, solicitud);
+      return procesarGetRosterLiveRoomRemota(libroLectura, solicitud);
+    } catch (error) {
+      return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom server failure.', true);
+    }
+  }
+
   const bloqueo = LockService.getScriptLock();
   let bloqueoTomado = false;
   try {
@@ -563,8 +578,6 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
     const libro = SpreadsheetApp.getActiveSpreadsheet();
-    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET) return procesarGetLiveRoomRemota(libro, solicitud);
-    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER) return procesarGetRosterLiveRoomRemota(libro, solicitud);
     const requestHash = hashSolicitudLiveRoomRemota(solicitud);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
