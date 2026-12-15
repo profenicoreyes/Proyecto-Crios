@@ -402,6 +402,23 @@ check(!book.getSheetByName('CRIOS_SALA_ESTADO').rows.flat().join('|').includes('
   equal(sheetRows('CRIOS_SALA_ESTADO').length,0,'old room game state removed');
   equal(sheetRows('CRIOS_SALA_SOLICITUDES').length,requestsBefore-3,'only requests older than a day removed');
   equal(cleanBook.getSheetByName('CRIOS_SALAS').getCell(1,1),"'=campaign",'kept formula-like values stay escaped');
+  // Nada se pierde: lo quitado queda en CRIOS_ARCHIVO_* con ARCHIVED_AT.
+  const archived=sheetRows('CRIOS_ARCHIVO_CRIOS_SALAS');
+  equal(archived.map(row=>[row[0],row[7]]),[[oldRoom,'2026-09-02T12:00:00.000Z']],'expired room archived with timestamp');
+  equal(cleanBook.getSheetByName('CRIOS_ARCHIVO_CRIOS_SALAS').getRange(1,1,1,8).getDisplayValues()[0].slice(-2),['STATUS','ARCHIVED_AT'],'archive keeps original headers plus ARCHIVED_AT');
+  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_PRESENCIAS').map(row=>row[0]),[oldRoom,oldRoom],'removed presences archived');
+  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_ESTADO').length,1,'removed game state archived');
+  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_SOLICITUDES').length,3,'removed requests archived');
+  {
+    const failBook=new MockBook();
+    const salas=failBook.insertSheet('CRIOS_SALAS');
+    salas.getRange(1,1,1,7).setValues([CRIOS_LIVE_ROOM_HEADERS.ROOMS.slice()]);
+    salas.getRange(2,1,1,7).setValues([['r-old','c','p','2026-08-01T00:00:00.000Z','2026-08-01T00:00:00.000Z','2026-08-01T00:10:00.000Z','expired']]);
+    const insert=failBook.insertSheet.bind(failBook);
+    failBook.insertSheet=name=>{if(name.indexOf('CRIOS_ARCHIVO_')===0)throw new Error('quota');return insert(name)};
+    let threw=false;try{limpiarLiveRoomsVencidasRemota(failBook,'2026-09-02T12:00:00.000Z')}catch(e){threw=true}
+    check(threw&&salas.getCell(1,0)==='r-old','if archiving fails the original rows stay untouched');
+  }
   equal(leerLiveRoomRemota(cleanBook,recentRoom).room.status,'active','kept room still readable');
   now='2026-09-02T11:35:00.000Z';
   check(call(request('heartbeatLiveRoom','clean-hb-recent',{roomId:recentRoom,participantId:'p-recent',capabilityToken:token('p-recent')})).success,'kept room still works after cleanup');

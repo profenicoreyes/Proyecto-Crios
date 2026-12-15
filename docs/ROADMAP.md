@@ -354,29 +354,47 @@ También permanecen como decisiones independientes:
 
 ### Rendimiento y robustez del servidor (diciembre 2026)
 
-Trabajo sin identificador de etapa, entregado en tres ramas que se aplican en orden sobre `main`:
+Trabajo sin identificador de etapa, entregado en ramas que se aplican en orden sobre `main`:
 
-1. `fix/live-room-lock-and-player-retry`: el turno de las salas (`LockService`) se toma dentro de `try`; si el servidor está ocupado responde un `SERVER_ERROR` reintentable en lugar de una página de error. El jugador reintenta y el ingreso a la sala es idempotente.
-2. `perf/live-room-lockless-reads`: las lecturas (`GET`, `GET_ROSTER`, estado de juego) no toman el turno, y el orden de misiones queda en caché 6 horas.
-3. `perf/server-and-load-improvements`:
+1. `fix/live-room-lock-and-player-retry` (`76f9556`): el turno de las salas (`LockService`) se toma dentro de `try`; si el servidor está ocupado responde un `SERVER_ERROR` reintentable en lugar de una página de error. El jugador reintenta y el ingreso a la sala es idempotente.
+2. `perf/live-room-lockless-reads` (`ebc04dd`): las lecturas (`GET`, `GET_ROSTER`, estado de juego) no toman el turno, y el orden de misiones queda en caché 6 horas.
+3. `perf/server-and-load-improvements` (`70c35cc`):
 	- el trabajo puro (hashes, lectura de la publicación al crear sala, orden de misiones al completar) se hace antes de tomar el turno;
 	- caché de 6 horas para publicaciones verificadas;
 	- limpieza diaria opcional (`instalarLimpiezaDiariaLiveRoom`) de salas vencidas hace más de 24 horas y de solicitudes viejas;
 	- los 59 scripts del juego se cargan en 5 paquetes generados por `tools/build-runtime-bundles.js` (ver `WORKFLOW.md`, sección 7);
 	- el SDK de Firebase se descarga solo al conectar una sala.
-4. `fix/results-save-lock`: el guardado de resultados (`Code.gs`) valida antes de pedir turno, usa el bloqueo del documento (separado del de las salas), espera hasta 25 s y, si no consigue turno, deja el envío en `CRIOS_RESULTADOS_PENDIENTES` para escribirlo en el siguiente guardado. Antes, un `waitLock` vencido descartaba el resultado sin aviso, porque el navegador envía con `no-cors` y no puede reintentar.
+4. `fix/results-save-lock` (`a9938bc`): el guardado de resultados (`Code.gs`) valida antes de pedir turno, usa el bloqueo del documento (separado del de las salas), espera hasta 25 s y, si no consigue turno, deja el envío en `CRIOS_RESULTADOS_PENDIENTES` para escribirlo en el siguiente guardado. Antes, un `waitLock` vencido descartaba el resultado sin aviso, porque el navegador envía con `no-cors` y no puede reintentar.
+5. `perf/light-heartbeat`:
+	- el latido (cada 2 minutos por participante) escribe solo `LAST_SEEN_AT` en la fila ya leída de la presencia;
+	- la sala se reescribe solo si su última actividad guardada tiene un minuto o más (`CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS`); mientras alguien siga conectado la sala no vence, y si todos se van vence entre 9 y 10 minutos después del último latido en lugar de exactamente 10;
+	- los latidos procesados se guardan en `CacheService` (6 h) para responder reintentos, en lugar de agregar una fila por latido a `CRIOS_SALA_SOLICITUDES`; crear sala, unirse y el estado de juego siguen registrándose en la hoja;
+	- la limpieza diaria ya no borra: copia cada fila quitada a `CRIOS_ARCHIVO_<hoja>` con `ARCHIVED_AT` antes de sacarla, y si el archivo falla no toca la hoja original.
 
-Medición previa (prueba T1, 6 usuarios): cada llamada a Apps Script tardaba entre 10 y 20 s (p50 12,6 s, p95 19,9 s). La hoja `CRIOS_SALA_SOLICITUDES` tenía 985 filas, casi todas de heartbeat.
+Medición previa (prueba T1, 6 usuarios): cada llamada a Apps Script tardaba entre 10 y 20 s (p50 12,6 s, p95 19,9 s). La hoja `CRIOS_SALA_SOLICITUDES` tenía 985 filas, casi todas de heartbeat. Hallazgo del 2026-12-15: hasta la versión 13 los resultados de alumnos se atendían en una implementación separada (versión 4, código previo a la modularización) que esperaba el mismo turno de proyecto que las salas, con `waitLock` de 10 s fuera de `try`.
 
-Estado: regresión Node 40/40 suites aprobadas. Falta medir el efecto real. La prueba de capacidad T1 queda en pausa y se reemplaza por una prueba de clase con 2 o 3 dispositivos.
+Estado: regresión Node 40/40 suites aprobadas. Falta medir el efecto real con una prueba de clase con 2 o 3 dispositivos. T1 queda en pausa y no se corre en la PC del trabajo.
+
+#### Registro de publicaciones (para rastrear y deshacer)
+
+Implementaciones de Apps Script (mismo proyecto, URLs fijas):
+
+- salas y publicaciones: `AKfycbwq4tKzIuPfJJ2tOEAHpEhLsg7tmWvPYQ5fJ8jLgo74lo1BT0Fw_eNgtE53VsMb_e33bA` (`publicationEndpoint` en `js/config.js`);
+- resultados de alumnos: `AKfycbwnoHvlD8xAtDHhcymZxfrt9TlKSx86F-sAECTfj1Y8mAOYDbtnFCLfKPeUVxzr8bwEyA` (`resultsEndpoint`).
+
+Para volver una implementación a una versión anterior, desde la PC del trabajo (clasp en `C:\Users\<usuario>\crios-clasp`, proyecto en `_tools\appsscript-live`): `clasp redeploy <id> -V <versión> -d "rollback"`. Las versiones de Apps Script no se modifican nunca, así que volver atrás es inmediato. Para volver GitHub Pages atrás: `git revert` del commit en `main` y push (nunca reescribir historia). Cada publicación deja un respaldo `.bundle` en `Backups`.
+
+| Fecha | Cambio | Commit en `main` | Apps Script | Cómo deshacer |
+| --- | --- | --- | --- | --- |
+| 2026-12-14 | Turno de salas dentro de `try` y lecturas sin turno (1 y 2) | `ebc04dd` | v12 en salas y publicaciones (pegado a mano); resultados seguía en v4 | — |
+| 2026-12-15 | Mejoras 3 y 4; `main` pasa de `9e42410` a `a9938bc` por avance rápido | `a9938bc` | v13 en las dos implementaciones (antes v12 y v4) | `clasp redeploy` a v12 y v4; `git revert 70c35cc..a9938bc` en `main` |
+| 2026-12-15 | Latido liviano y limpieza con archivo (5) | `perf/light-heartbeat` | v14 en las dos implementaciones; disparador diario de limpieza | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 
 Próximos pasos:
 
-- publicar la nueva versión de Apps Script y unir las ramas a `main`;
 - prueba de clase corta y registro de tiempos;
-- decidir si se instala la limpieza diaria;
-- retomar T1 en un equipo con más memoria, si se necesita evidencia de carga alta;
-- adaptar el arnés de T1 a la carga por paquetes si depende de rutas de scripts individuales.
+- retomar T1 en un equipo con más memoria, si se necesita evidencia de carga alta, adaptando antes el arnés a la carga por paquetes si depende de rutas de scripts individuales;
+- pasar la presencia de los participantes a Firebase Realtime Database (diseño pendiente): es el cambio que permitiría clases de 30 alumnos sin depender de la latencia de Apps Script.
 
 ## Capacidades futuras
 

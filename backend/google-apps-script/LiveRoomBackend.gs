@@ -7,6 +7,14 @@ const CRIOS_LIVE_ROOM_CAPABILITY_MAX_LENGTH = 256;
 const CRIOS_LIVE_ROOM_EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
 const CRIOS_LIVE_ROOM_LOCK_WAIT_MS = 10000;
 const CRIOS_LIVE_ROOM_BUSY_MESSAGE = 'LiveRoom is busy. Retry shortly.';
+// Latido liviano: la sala solo se reescribe si su última actividad guardada tiene más de
+// un minuto. Con un latido cada 2 minutos por participante, la sala sigue renovándose
+// mientras haya alguien conectado, sin una escritura por cada latido de cada alumno.
+const CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS = 60 * 1000;
+// Los latidos procesados se recuerdan en caché (para reintentos idempotentes) en lugar de
+// agregar una fila por latido a CRIOS_SALA_SOLICITUDES.
+const CRIOS_LIVE_ROOM_REPLAY_CACHE_PREFIX = 'CRIOS_LR_REQ_V1_';
+const CRIOS_LIVE_ROOM_REPLAY_CACHE_SECONDS = 6 * 60 * 60;
 
 const CRIOS_LIVE_ROOM_OPERATIONS = Object.freeze({
   CREATE: 'createLiveRoom',
@@ -307,9 +315,9 @@ function leerLiveRoomRemota(libro, roomId) {
   };
 }
 
-function escribirLiveRoomRemota(libro, room) {
+function escribirLiveRoomRemota(libro, room, filaConocida) {
   const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.ROOMS, CRIOS_LIVE_ROOM_HEADERS.ROOMS);
-  const existente = buscarFilaExactaLiveRoomRemota(hoja, 1, room.roomId);
+  const existente = filaConocida || buscarFilaExactaLiveRoomRemota(hoja, 1, room.roomId);
   const fila = existente || hoja.getLastRow() + 1;
   hoja.getRange(fila, 1, 1, CRIOS_LIVE_ROOM_HEADERS.ROOMS.length).setValues([[
     textoCeldaLiveRoomRemota(room.roomId),
@@ -365,6 +373,12 @@ function escribirPresenciaLiveRoomRemota(libro, presence, capabilityHash) {
   ]]);
 }
 
+// Latido: solo cambia LAST_SEEN_AT de una fila ya leída con candado tomado.
+function escribirUltimaPresenciaLiveRoomRemota(libro, fila, lastSeenAt) {
+  const hoja = libro.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.PRESENCES);
+  hoja.getRange(fila, 5, 1, 1).setValues([[textoCeldaLiveRoomRemota(lastSeenAt)]]);
+}
+
 function listarPresenciasLiveRoomRemota(libro, roomId, nowIso) {
   const hoja = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
   if (!hoja || hoja.getLastRow() < 2) return [];
@@ -411,6 +425,10 @@ function leerSolicitudProcesadaLiveRoomRemota(libro, requestId) {
 }
 
 function guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data) {
+  if (esLatidoLiveRoomRemota(solicitud)) {
+    guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data);
+    return;
+  }
   const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
   hoja.getRange(hoja.getLastRow() + 1, 1, 1, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length).setValues([[
     textoCeldaLiveRoomRemota(solicitud.requestId),
@@ -421,8 +439,47 @@ function guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, 
   ]]);
 }
 
+function cacheReplayLiveRoomRemota() {
+  try {
+    return typeof CacheService !== 'undefined' && CacheService ? CacheService.getScriptCache() : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function leerSolicitudCacheadaLiveRoomRemota(requestId) {
+  const cache = cacheReplayLiveRoomRemota();
+  if (!cache) return null;
+  try {
+    const texto = cache.get(CRIOS_LIVE_ROOM_REPLAY_CACHE_PREFIX + requestId);
+    return texto ? JSON.parse(texto) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data) {
+  const cache = cacheReplayLiveRoomRemota();
+  if (!cache) return;
+  try {
+    cache.put(
+      CRIOS_LIVE_ROOM_REPLAY_CACHE_PREFIX + solicitud.requestId,
+      JSON.stringify({operation: solicitud.operation, requestHash: requestHash, data: data}),
+      CRIOS_LIVE_ROOM_REPLAY_CACHE_SECONDS
+    );
+  } catch (error) {
+    // Sin caché el latido igual es seguro de repetir: solo vuelve a marcar presencia.
+  }
+}
+
+function esLatidoLiveRoomRemota(solicitud) {
+  return solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT;
+}
+
 function replayLiveRoomRemota(libro, solicitud, requestHash) {
-  const previa = leerSolicitudProcesadaLiveRoomRemota(libro, solicitud.requestId);
+  // Los latidos solo se buscan en caché: no se guardan en la hoja de solicitudes.
+  const previa = leerSolicitudCacheadaLiveRoomRemota(solicitud.requestId) ||
+    (esLatidoLiveRoomRemota(solicitud) ? null : leerSolicitudProcesadaLiveRoomRemota(libro, solicitud.requestId));
   if (!previa) return null;
   if (previa.operation !== solicitud.operation || previa.requestHash !== requestHash) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.REQUEST_CONFLICT, 'requestId was already used for a different LiveRoom request.', false);
@@ -460,12 +517,12 @@ function expirarSiCorrespondeLiveRoomRemota(libro, almacenada, nowIso, soloLectu
     // escritura con candado (join, heartbeat, create) la registra.
     if (room.status !== 'expired' && soloLectura !== true) {
       room.status = 'expired';
-      escribirLiveRoomRemota(libro, room);
+      escribirLiveRoomRemota(libro, room, almacenada.row);
     }
     return {expired: true, room: room};
   }
   if (room.status !== 'active') return {unavailable: true};
-  return {active: true, room: room};
+  return {active: true, room: room, row: almacenada.row};
 }
 
 function tocarRoomLiveRoomRemota(room, nowIso) {
@@ -542,9 +599,13 @@ function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
   }
 
   almacenada.presence.lastSeenAt = nowIso;
-  tocarRoomLiveRoomRemota(estado.room, nowIso);
-  escribirPresenciaLiveRoomRemota(libro, almacenada.presence, almacenada.capabilityHash);
-  escribirLiveRoomRemota(libro, estado.room);
+  escribirUltimaPresenciaLiveRoomRemota(libro, almacenada.row, nowIso);
+  const ultimaActividadMs = Date.parse(estado.room.lastActivityAt);
+  if (!Number.isFinite(ultimaActividadMs) ||
+      Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS) {
+    tocarRoomLiveRoomRemota(estado.room, nowIso);
+    escribirLiveRoomRemota(libro, estado.room, estado.row);
+  }
   const data = {room: estado.room, presence: almacenada.presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
@@ -587,7 +648,20 @@ const CRIOS_LIVE_ROOM_CLEANUP_LOCK_WAIT_MS = 30000;
 
 // Reescribe las filas de datos de una hoja dejando solo las que cumplen el filtro.
 // Las filas sobrantes se vacían en lugar de borrarse una por una.
-function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar) {
+// Nada se pierde: las filas que salen de una hoja se copian antes a CRIOS_ARCHIVO_<hoja>,
+// con las mismas columnas más ARCHIVED_AT. Para deshacer, se copian de vuelta.
+const CRIOS_LIVE_ROOM_ARCHIVE_PREFIX = 'CRIOS_ARCHIVO_';
+
+function archivarFilasLiveRoomRemota(libro, nombreHoja, encabezados, filas, nowIso) {
+  if (!filas.length) return;
+  const columnas = encabezados.concat(['ARCHIVED_AT']);
+  const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_ARCHIVE_PREFIX + nombreHoja, columnas);
+  hoja.getRange(hoja.getLastRow() + 1, 1, filas.length, columnas.length).setValues(
+    filas.map(fila => fila.map(textoCeldaLiveRoomRemota).concat([textoCeldaLiveRoomRemota(nowIso)]))
+  );
+}
+
+function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar, archivo) {
   if (!hoja || hoja.getLastRow() < 2) return 0;
   const total = hoja.getLastRow() - 1;
   const rango = hoja.getRange(2, 1, total, columnas);
@@ -595,6 +669,11 @@ function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar) {
   const conservadas = filas.filter(conservar);
   const eliminadas = filas.length - conservadas.length;
   if (!eliminadas) return 0;
+  if (archivo) {
+    const quitadas = filas.filter(fila => conservadas.indexOf(fila) === -1);
+    // Primero se archiva: si falla, la hoja original queda intacta.
+    archivarFilasLiveRoomRemota(archivo.libro, hoja.getName(), archivo.encabezados, quitadas, archivo.nowIso);
+  }
   const vacia = new Array(columnas).fill('');
   // Se reescribe con la misma protección contra fórmulas que usan las escrituras normales.
   rango.setValues(conservadas.map(fila => fila.map(textoCeldaLiveRoomRemota))
@@ -602,9 +681,11 @@ function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar) {
   return eliminadas;
 }
 
-// Borra salas vencidas hace más de 24 h (con sus presencias y estado de juego) y las
-// solicitudes procesadas de más de 24 h. No toca resultados ni publicaciones.
+// Saca de las hojas activas las salas vencidas hace más de 24 h (con sus presencias y estado
+// de juego) y las solicitudes procesadas de más de 24 h, archivándolas en CRIOS_ARCHIVO_*.
+// No toca resultados ni publicaciones.
 function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
+  const archivo = encabezados => ({libro: libro, encabezados: encabezados, nowIso: nowIso});
   const limite = Date.parse(nowIso) - CRIOS_LIVE_ROOM_CLEANUP_RETENTION_MS;
   const resumen = {rooms: 0, presences: 0, gameStates: 0, requests: 0};
   const hojaSalas = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.ROOMS, CRIOS_LIVE_ROOM_HEADERS.ROOMS);
@@ -614,22 +695,22 @@ function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
     const vencida = Number.isFinite(expiresMs) && expiresMs < limite;
     if (vencida) salasBorradas.add(String(fila[0]));
     return !vencida;
-  });
+  }, archivo(CRIOS_LIVE_ROOM_HEADERS.ROOMS));
   if (salasBorradas.size) {
     const hojaPresencias = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
     resumen.presences = filtrarFilasHojaLiveRoomRemota(hojaPresencias, CRIOS_LIVE_ROOM_HEADERS.PRESENCES.length,
-      fila => !salasBorradas.has(String(fila[0])));
+      fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_HEADERS.PRESENCES));
     if (typeof CRIOS_LIVE_ROOM_GAME_STATE_SHEET === 'string' && typeof CRIOS_LIVE_ROOM_GAME_STATE_HEADERS !== 'undefined') {
       const hojaEstado = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GAME_STATE_SHEET, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS);
       resumen.gameStates = filtrarFilasHojaLiveRoomRemota(hojaEstado, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS.length,
-        fila => !salasBorradas.has(String(fila[0])));
+        fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_GAME_STATE_HEADERS));
     }
   }
   const hojaSolicitudes = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
   resumen.requests = filtrarFilasHojaLiveRoomRemota(hojaSolicitudes, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length, fila => {
     const creadaMs = Date.parse(String(fila[4]));
     return !(Number.isFinite(creadaMs) && creadaMs < limite);
-  });
+  }, archivo(CRIOS_LIVE_ROOM_HEADERS.REQUESTS));
   return resumen;
 }
 

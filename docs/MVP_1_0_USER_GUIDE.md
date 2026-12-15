@@ -122,11 +122,12 @@ Hasta publicar la nueva versión, los alumnos siguen usando la anterior.
 Las salas vencidas y sus registros se acumulan en las hojas `CRIOS_SALAS`, `CRIOS_SALA_PRESENCIAS`, `CRIOS_SALA_ESTADO` y `CRIOS_SALA_SOLICITUDES`. Con muchas filas, cada llamada del servidor se vuelve más lenta.
 
 - Para activar la limpieza automática, ejecutar una vez `instalarLimpiezaDiariaLiveRoom` desde el editor. Queda programada todos los días cerca de las 3 de la mañana.
-- La limpieza borra de forma definitiva las salas vencidas hace más de 24 horas, sus presencias y estado, y las solicitudes de más de 24 horas. No toca publicaciones ni resultados de alumnos.
+- La limpieza saca de las hojas activas las salas vencidas hace más de 24 horas, sus presencias y estado, y las solicitudes de más de 24 horas. **No borra nada**: cada fila quitada se copia antes a una hoja `CRIOS_ARCHIVO_<hoja>` (por ejemplo `CRIOS_ARCHIVO_CRIOS_SALAS`), con una columna extra `ARCHIVED_AT`. Para deshacer, se copian esas filas de vuelta a su hoja (sin la última columna). No toca publicaciones ni resultados de alumnos.
 - Para limpiar en el momento, ejecutar `limpiezaDiariaLiveRoom`. Si hay una clase en curso y el servidor está ocupado, la limpieza se saltea sin bloquear a nadie.
 
 ### Qué esperar en clase
 
 - La primera vez que se abre una campaña el servidor la verifica completa; después la sirve desde caché durante 6 horas.
 - El juego carga sus scripts en 5 paquetes en lugar de 59 archivos, y la conexión en vivo (Firebase) solo se descarga al entrar a una sala.
+- El latido de cada alumno (cada 2 minutos) solo actualiza su hora de última conexión; la sala se renueva como máximo una vez por minuto y el latido ya no agrega filas a `CRIOS_SALA_SOLICITUDES`.
 - Apps Script tiene una demora propia de varios segundos por llamada. Antes de una clase grande, conviene una prueba corta con 2 o 3 dispositivos.

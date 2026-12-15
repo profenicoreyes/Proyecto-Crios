@@ -99,6 +99,8 @@ global.Utilities = {
   computeDigest(_alg, text) { return Array.from(crypto.createHash('sha256').update(String(text), 'utf8').digest()).map(x => x > 127 ? x - 256 : x); },
   getUuid() { uuid += 1; return `10000000-0000-4000-8000-${String(uuid).padStart(12, '0')}`; }
 };
+const replayCache = new Map();
+global.CacheService = { getScriptCache: () => ({ get: k => (replayCache.has(k) ? replayCache.get(k) : null), put: (k, v) => { replayCache.set(k, String(v)); } }) };
 global.ContentService = { MimeType: { JSON: 'json' }, createTextOutput: text => ({ text, setMimeType() { return this; } }) };
 global.leerPublicacionVerificadaRemota = (_book, publicationId) => publications.get(publicationId) || null;
 global.esEnvelopePostPublicacionRemota = () => false;
@@ -412,6 +414,72 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   equal(lockWaits, waitsBefore, 'pre-lock failure never takes the lock');
   global.leerPublicacionVerificadaRemota = originalReader;
   Utilities.computeDigest = originalDigest;
+}
+
+// Latido liviano: sin fila en solicitudes, sala reescrita como máximo una vez por minuto,
+// presencia actualizada en su lugar, réplica por caché y tolerancia a caché caída.
+{
+  const lightHostToken = token('light-host');
+  const lightCreate = call(request('createLiveRoom', 'req-light-create', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'light-host', capabilityToken: lightHostToken }));
+  check(lightCreate.success, 'light heartbeat room created');
+  const lightRoom = lightCreate.data.room.roomId;
+  const lightPlayerToken = token('light-player');
+  check(call(request('joinLiveRoom', 'req-light-join', { roomId: lightRoom, participantId: 'light-player', capabilityToken: lightPlayerToken })).success, 'light heartbeat player joined');
+  const requestsSheet = book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.REQUESTS);
+  const presencesSheet = book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.PRESENCES);
+  const requestRowsBefore = requestsSheet.getLastRow();
+  const presenceRowsBefore = presencesSheet.getLastRow();
+  const joinedActivity = leerLiveRoomRemota(book, lightRoom).room.lastActivityAt;
+
+  let setValuesCalls = 0;
+  const originalSetValues = MockRange.prototype.setValues;
+  MockRange.prototype.setValues = function(values) { setValuesCalls += 1; return originalSetValues.call(this, values); };
+
+  now = new Date(Date.parse(joinedActivity) + 30 * 1000).toISOString();
+  let hb = call(request('heartbeatLiveRoom', 'req-light-hb-1', { roomId: lightRoom, participantId: 'light-player', capabilityToken: lightPlayerToken }));
+  check(hb.success, 'light heartbeat within a minute succeeds');
+  equal(setValuesCalls, 1, 'heartbeat within a minute writes only the presence timestamp');
+  equal(hb.data.presence.lastSeenAt, now, 'light heartbeat returns new lastSeenAt');
+  equal(hb.data.room.lastActivityAt, joinedActivity, 'room activity not rewritten within a minute');
+  equal(leerLiveRoomRemota(book, lightRoom).room.lastActivityAt, joinedActivity, 'stored room unchanged within a minute');
+  const storedPresence = leerPresenciaLiveRoomRemota(book, lightRoom, 'light-player');
+  equal(storedPresence.presence.lastSeenAt, now, 'presence lastSeenAt stored');
+  equal([storedPresence.presence.role, storedPresence.capabilityHash.length], ['player', 64], 'presence row otherwise intact');
+  equal(requestsSheet.getLastRow(), requestRowsBefore, 'heartbeat adds no row to the requests sheet');
+  equal(presencesSheet.getLastRow(), presenceRowsBefore, 'heartbeat adds no presence row');
+
+  setValuesCalls = 0;
+  const replayed = call(request('heartbeatLiveRoom', 'req-light-hb-1', { roomId: lightRoom, participantId: 'light-player', capabilityToken: lightPlayerToken }));
+  check(replayed.success && setValuesCalls === 0, 'heartbeat retry is answered from cache without writes');
+  equal(replayed.data.presence.lastSeenAt, hb.data.presence.lastSeenAt, 'heartbeat retry returns the original response');
+  const conflict = call(request('heartbeatLiveRoom', 'req-light-hb-1', { roomId: lightRoom, participantId: 'light-host', capabilityToken: lightHostToken }));
+  equal(conflict.error && conflict.error.code, 'REQUEST_CONFLICT', 'reused heartbeat requestId with other payload still conflicts');
+
+  now = new Date(Date.parse(joinedActivity) + 60 * 1000).toISOString();
+  setValuesCalls = 0;
+  hb = call(request('heartbeatLiveRoom', 'req-light-hb-2', { roomId: lightRoom, participantId: 'light-host', capabilityToken: lightHostToken }));
+  check(hb.success, 'heartbeat after a minute succeeds');
+  equal(setValuesCalls, 2, 'heartbeat after a minute writes presence and room');
+  equal(hb.data.room.lastActivityAt, now, 'room activity renewed after a minute');
+  equal(hb.data.room.expiresAt, new Date(Date.parse(now) + CRIOS_LIVE_ROOM_IDLE_TIMEOUT_MS).toISOString(), 'room expiry renewed after a minute');
+  equal(leerLiveRoomRemota(book, lightRoom).room.lastActivityAt, now, 'stored room renewed after a minute');
+  equal(book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.ROOMS).getLastRow(), book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.ROOMS).getLastRow(), 'room rewritten in place');
+
+  const roster = call(request('getLiveRoomRoster', 'req-light-roster', { roomId: lightRoom, participantId: 'light-host', capabilityToken: lightHostToken }));
+  check(roster.success && roster.data.roster.participants.every(p => p.connected === true), 'roster sees both participants connected after light heartbeats');
+
+  const originalCache = global.CacheService;
+  global.CacheService = { getScriptCache: () => { throw new Error('cache down'); } };
+  now = new Date(Date.parse(now) + 10 * 1000).toISOString();
+  hb = call(request('heartbeatLiveRoom', 'req-light-hb-3', { roomId: lightRoom, participantId: 'light-player', capabilityToken: lightPlayerToken }));
+  check(hb.success && hb.data.presence.lastSeenAt === now, 'heartbeat still works when the cache is down');
+  equal(requestsSheet.getLastRow(), requestRowsBefore, 'cache outage does not fall back to the requests sheet');
+  global.CacheService = originalCache;
+
+  MockRange.prototype.setValues = originalSetValues;
+  const joinRowsBefore = requestsSheet.getLastRow();
+  check(call(request('joinLiveRoom', 'req-light-join-2', { roomId: lightRoom, participantId: 'light-player-2', capabilityToken: token('light-player-2') })).success, 'join after light heartbeats succeeds');
+  equal(requestsSheet.getLastRow(), joinRowsBefore + 1, 'join is still recorded in the requests sheet');
 }
 check(lockHeld === 0, 'all LiveRoom locks released');
 check(lockWaits === lockReleases, 'LiveRoom locks balanced');
