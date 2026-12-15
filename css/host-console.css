@@ -79,3 +79,10 @@ body{position:static!important;background:var(--bg);overscroll-behavior:auto}
 .host-share__feedback[data-state="success"]{color:#8ff0b8}
 .host-share__feedback[data-state="error"]{color:#ffd18a}
 @media(max-width:720px){.host-share__body{grid-template-columns:1fr}.host-share__actions{grid-template-columns:1fr}.host-share__dialog{max-height:96vh}}
+/* Sala de espera */
+.host-console__waiting{position:relative;z-index:2;max-width:1320px;margin:0 auto 18px;padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border:1px solid rgba(91,215,255,.45)}
+.host-console__waiting[data-started="true"]{border-color:rgba(64,220,140,.45)}
+.host-console__waiting h2{margin:4px 0 6px}
+.host-console__waiting .host-console__help{margin:0}
+.host-console__waiting-actions{display:flex;gap:10px;flex-wrap:wrap}
+.host-console__waiting-actions .btn{min-height:44px}

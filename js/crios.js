@@ -1833,9 +1833,18 @@ function renderCampaignSelector() {
 
 function abrirSelectorCampanas() {
   if(runtimeCampaignMode==='published'){
-    actualizarCabeceraCampana();
-    updateMap();
-    go('map');
+    const entrar=()=>{
+      actualizarCabeceraCampana();
+      updateMap();
+      go('map');
+    };
+    // Partida en vivo: el alumno espera en la sala hasta que el docente inicia el juego.
+    const sala=window.CRIOS_RUNTIME_LIVE_ROOM_PLAYER_CONTROLLER;
+    if(sala&&typeof sala.requestEntry==='function'){
+      sala.requestEntry(entrar);
+      return;
+    }
+    entrar();
     return;
   }
   renderCampaignSelector();

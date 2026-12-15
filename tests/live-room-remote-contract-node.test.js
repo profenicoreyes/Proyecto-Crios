@@ -14,8 +14,8 @@ const rosterParticipantHost={participantId:'host-1',role:'host',joinedAt:iso,las
 const rosterParticipantPlayer={participantId:'player-1',role:'player',joinedAt:iso,lastSeenAt:iso,connected:true};
 const roster={generatedAt:iso,registeredParticipantCount:2,activeParticipantCount:2,activePlayerCount:1,hostConnected:true,participants:[rosterParticipantHost,rosterParticipantPlayer]};
 
-ok(c.version==='1.0.0','version');ok(c.protocolVersion==='1.0','protocol');ok(c.idleTimeoutMs===600000,'timeout');ok(c.maxParticipants===64,'cap');
-eq(c.operations,{CREATE:'createLiveRoom',JOIN:'joinLiveRoom',HEARTBEAT:'heartbeatLiveRoom',GET:'getLiveRoom',GET_ROSTER:'getLiveRoomRoster'},'ops');
+ok(c.version==='1.1.0','version');ok(c.protocolVersion==='1.0','protocol');ok(c.idleTimeoutMs===600000,'timeout');ok(c.maxParticipants===64,'cap');
+eq(c.operations,{CREATE:'createLiveRoom',JOIN:'joinLiveRoom',HEARTBEAT:'heartbeatLiveRoom',GET:'getLiveRoom',GET_ROSTER:'getLiveRoomRoster',START:'startLiveRoom',GET_START:'getLiveRoomStart'},'ops');
 ok(!Object.values(c.operations).includes('deleteLiveRoom'),'no delete');ok(!Object.values(c.operations).includes('activateLiveRoom'),'no activate');
 
 const create=c.createLiveRoomRequest({campaignId:'campaign-1',publicationId:'pub-1',participantId:'host-1',capabilityToken:token},'r1');
@@ -65,6 +65,20 @@ ok(!c.validateResponse({...rosterSuccess,data:{room,roster:{...roster,participan
 ok(!c.validateResponse({...rosterSuccess,data:{room,roster:{...roster,participants:[rosterParticipantHost,{...rosterParticipantPlayer,connected:'yes'}]}}},rosterReq).valid,'roster connected boolean required');
 ok(!c.validateResponse({...rosterSuccess,data:{room,roster:{...roster,participants:[rosterParticipantPlayer,{...rosterParticipantPlayer,participantId:'player-2'}],activePlayerCount:2,hostConnected:false}}},rosterReq).valid,'roster requires exactly one host');
 const hostRequired={protocolVersion:'1.0',operation:'getLiveRoomRoster',requestId:'r5',success:false,data:null,error:{code:'HOST_REQUIRED',message:'Only the LiveRoom host can read the participant roster.',retryable:false}};ok(c.validateResponse(hostRequired,rosterReq).valid,'host required response valid');
+
+// Sala de espera: iniciar (solo docente, con credencial) y consultar el inicio (sin credencial).
+const startReq=c.createStartLiveRoomRequest({roomId:'room-1',participantId:'host-1',capabilityToken:token},'r6');ok(c.validateRequest(startReq).valid,'start request valid');eq(startReq.operation,'startLiveRoom','start op');ok(Object.isFrozen(startReq.payload),'start request frozen');
+throws(()=>c.createStartLiveRoomRequest({roomId:'room-1',participantId:'host-1',capabilityToken:'short'},'r6b'),'INVALID_REQUEST','start needs capability');
+const startGet=c.createGetLiveRoomStartRequest('room-1','r7');ok(c.validateRequest(startGet).valid,'start read valid');eq(Object.keys(startGet.payload),['roomId'],'start read carries only roomId');
+ok(!c.validateRequest({...startGet,payload:{roomId:'room-1',capabilityToken:token}}).valid,'start read payload exact');
+const startedData={start:{roomId:'room-1',started:true,startedAt:iso}},waitingData={start:{roomId:'room-1',started:false,startedAt:null}};
+ok(c.validateResponse({protocolVersion:'1.0',operation:'startLiveRoom',requestId:'r6',success:true,data:startedData,error:null},startReq).valid,'start response valid');
+ok(c.validateResponse({protocolVersion:'1.0',operation:'getLiveRoomStart',requestId:'r7',success:true,data:waitingData,error:null},startGet).valid,'not-started response valid');
+ok(c.validateResponse({protocolVersion:'1.0',operation:'getLiveRoomStart',requestId:'r7',success:true,data:startedData,error:null},startGet).valid,'started response valid');
+ok(!c.validateResponse({protocolVersion:'1.0',operation:'getLiveRoomStart',requestId:'r7',success:true,data:{start:{roomId:'room-1',started:true,startedAt:null}},error:null},startGet).valid,'started needs a time');
+ok(!c.validateResponse({protocolVersion:'1.0',operation:'getLiveRoomStart',requestId:'r7',success:true,data:{start:{roomId:'room-1',started:false,startedAt:iso}},error:null},startGet).valid,'not started has no time');
+ok(!c.validateResponse({protocolVersion:'1.0',operation:'getLiveRoomStart',requestId:'r7',success:true,data:{start:{...startedData.start,extra:1}},error:null},startGet).valid,'start keys exact');
+ok(c.validateResponse({protocolVersion:'1.0',operation:'startLiveRoom',requestId:'r6',success:false,data:null,error:{code:'HOST_REQUIRED',message:'Only the LiveRoom host can start the game.',retryable:false}},startReq).valid,'start host-required response valid');
 
 for(const code of Object.values(c.errorCodes)) ok(typeof code==='string'&&code.length>0,'error code '+code);
 ok(c.limits.MIN_CAPABILITY_LENGTH===32,'cap min');ok(c.limits.MAX_CAPABILITY_LENGTH===256,'cap max');ok(c.limits.MAX_ROOM_ID_LENGTH===160,'room id max');

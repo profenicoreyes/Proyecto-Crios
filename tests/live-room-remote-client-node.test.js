@@ -9,7 +9,7 @@ const token='c'.repeat(64);let calls=[];let lastCapability='';
 const {window}=context();const contract=window.CRIOS_REMOTE_LIVE_ROOM_CONTRACT;const api=window.CRIOS_REMOTE_LIVE_ROOM_CLIENT;
 const fetchImpl=async(_url,init)=>{calls.push(init);const env=JSON.parse(init.body),req=env.liveRoomRequest;lastCapability=req.payload.capabilityToken||'';let data;if(req.operation==='getLiveRoom')data={room:room(req.payload.roomId)};else if(req.operation==='getLiveRoomRoster')data={room:room(req.payload.roomId),roster:roster()};else if(req.operation==='joinLiveRoom')data={room:room(req.payload.roomId),presence:presence(req.payload.roomId,req.payload.participantId,'player')};else if(req.operation==='heartbeatLiveRoom')data={room:room(req.payload.roomId),presence:presence(req.payload.roomId,req.payload.participantId,'player')};else data={room:room('room-created'),presence:presence('room-created',req.payload.participantId,'host')};return {ok:true,status:200,text:async()=>JSON.stringify(response(req,data,null))}};
 let rid=0;const client=api.createClient({contract,endpoint:'https://example.test/exec',fetchImpl,requestIdFactory:op=>'req-'+op+'-'+(++rid),capabilityFactory:()=>token});
-ok(client.available(),'available');ok(Object.isFrozen(client),'client frozen');ok(api.version==='1.3.0','api version');
+ok(client.available(),'available');ok(Object.isFrozen(client),'client frozen');ok(api.version==='1.4.0','api version');
 (async()=>{
 let r=await client.createLiveRoom('campaign-1','pub-1','host-1');ok(r.success,'create success');eq(r.data.room.roomId,'room-created','created room id');ok(lastCapability===token,'create capability sent');ok(!JSON.stringify(r).includes(token),'create result secret-free');ok(calls[0].method==='POST','post transport');eq(Object.keys(JSON.parse(calls[0].body)),['liveRoomRequest'],'dedicated envelope');
 r=await client.heartbeatLiveRoom('room-created','host-1');ok(r.success,'heartbeat uses stored token');ok(lastCapability===token,'stored capability recovered');
@@ -50,6 +50,21 @@ eq(siblingOptions.endpoint,'https://sibling.test/exec','sibling reuses endpoint'
 ok(!Object.keys(siblingParent).includes('getCapability'),'parent exposes no capability getter');
 ok(client.createGameStateClient(siblingContext)===null,'missing optional state modules fail closed');
 
+// Sala de espera en el cliente.
+{
+  const sent=[];const iso2='2026-08-13T20:01:00.000Z';
+  const startFetch=async(_u,init)=>{const req=JSON.parse(init.body).liveRoomRequest;sent.push(req);const started=req.operation==='startLiveRoom'||req.payload.roomId==='room-started';return {ok:true,status:200,text:async()=>JSON.stringify(response(req,{start:{roomId:req.payload.roomId,started,startedAt:started?iso2:null}},null))}};
+  const sc=api.createClient({contract,endpoint:'https://x',fetchImpl:startFetch,requestIdFactory:op=>'start-'+op+'-'+sent.length,capabilityFactory:()=>token,credentialStore:{get:()=>token,set:()=>true,remove:()=>true}});
+  ok(sc.available(),'start client available');
+  r=await sc.startLiveRoom('room-1','host-1');ok(r.success&&r.data.start.started===true,'start success');eq(sent[0].payload.capabilityToken,token,'start sends stored capability');ok(!JSON.stringify(r).includes(token),'start result secret-free');
+  r=await sc.getLiveRoomStart('room-1');ok(r.success&&r.data.start.started===false,'start read not started');eq(Object.keys(sent[1].payload),['roomId'],'start read sends no capability');
+  r=await sc.getLiveRoomStart('room-started');ok(r.success&&r.data.start.startedAt===iso2,'start read started');
+  const noCap=api.createClient({contract,endpoint:'https://x',fetchImpl:startFetch,requestIdFactory:()=> 'nocap',credentialStore:{get:()=>'',set:()=>true,remove:()=>true}});
+  const before=sent.length;r=await noCap.startLiveRoom('room-1','host-1');ok(!r.success&&r.error.code==='CAPABILITY_STORAGE_UNAVAILABLE'&&sent.length===before,'start without capability fails before network');
+  const {window:old}=context();const oldContract=Object.assign({},old.CRIOS_REMOTE_LIVE_ROOM_CONTRACT);delete oldContract.createStartLiveRoomRequest;delete oldContract.createGetLiveRoomStartRequest;
+  const oc=api.createClient({contract:oldContract,endpoint:'https://x',fetchImpl:startFetch,requestIdFactory:()=> 'old',credentialStore:{get:()=>token,set:()=>true,remove:()=>true}});
+  ok(oc.available(),'older contract still available for the rest');r=await oc.getLiveRoomStart('room-1');ok(!r.success&&r.error.code==='UNSUPPORTED_OPERATION','older contract reports waiting room unsupported');
+}
 ok(typeof client.getLiveRoomRoster==='function','roster method exposed');ok(!Object.keys(client).includes('deleteLiveRoom'),'no delete method');ok(!Object.keys(client).includes('activateLiveRoom'),'no activate method');ok(!Object.keys(client).includes('deactivateLiveRoom'),'no deactivate method');
 // Idempotent join retry: the first join is applied by the backend but its response is lost.
 // The retry must resend the exact same request so the backend replays it (no second presence).

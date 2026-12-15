@@ -481,6 +481,77 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   check(call(request('joinLiveRoom', 'req-light-join-2', { roomId: lightRoom, participantId: 'light-player-2', capabilityToken: token('light-player-2') })).success, 'join after light heartbeats succeeds');
   equal(requestsSheet.getLastRow(), joinRowsBefore + 1, 'join is still recorded in the requests sheet');
 }
+// Sala de espera: solo el docente inicia, el inicio es idempotente y la consulta no toma candado.
+{
+  const waitHostToken = token('wait-host');
+  const waitPlayerToken = token('wait-player');
+  const created = call(request('createLiveRoom', 'req-wait-create', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'wait-host', capabilityToken: waitHostToken }));
+  check(created.success, 'waiting room created');
+  const waitRoom = created.data.room.roomId;
+  check(call(request('joinLiveRoom', 'req-wait-join', { roomId: waitRoom, participantId: 'wait-player', capabilityToken: waitPlayerToken })).success, 'waiting player joined');
+
+  const waitsBefore = lockWaits;
+  let start = call(request('getLiveRoomStart', 'req-wait-get-1', { roomId: waitRoom }));
+  check(start.success, 'start read succeeds before start');
+  equal(start.data, { start: { roomId: waitRoom, started: false, startedAt: null } }, 'room not started yet');
+  equal(lockWaits, waitsBefore, 'start read takes no lock');
+  check(!book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.STARTS), 'start read creates no sheet');
+
+  equal(call(request('getLiveRoomStart', 'req-wait-get-bad', { roomId: waitRoom, extra: 1 })).error.code, 'INVALID_REQUEST', 'start read payload exact');
+  equal(call(request('startLiveRoom', 'req-wait-start-bad', { roomId: waitRoom, participantId: 'wait-host' })).error.code, 'INVALID_REQUEST', 'start payload needs capability');
+
+  let res = call(request('startLiveRoom', 'req-wait-start-player', { roomId: waitRoom, participantId: 'wait-player', capabilityToken: waitPlayerToken }));
+  equal(res.error && res.error.code, 'HOST_REQUIRED', 'player cannot start the game');
+  res = call(request('startLiveRoom', 'req-wait-start-wrong', { roomId: waitRoom, participantId: 'wait-host', capabilityToken: token('wrong') }));
+  equal(res.error && res.error.code, 'CAPABILITY_INVALID', 'start needs host capability');
+  res = call(request('startLiveRoom', 'req-wait-start-ghost', { roomId: waitRoom, participantId: 'nobody', capabilityToken: token('nobody') }));
+  equal(res.error && res.error.code, 'PARTICIPANT_UNAVAILABLE', 'unknown participant cannot start');
+  check(!book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.STARTS), 'rejected starts write nothing');
+
+  now = new Date(Date.parse(now) + 20 * 1000).toISOString();
+  const startedAt = now;
+  const startReq = request('startLiveRoom', 'req-wait-start-1', { roomId: waitRoom, participantId: 'wait-host', capabilityToken: waitHostToken });
+  res = call(startReq);
+  check(res.success, 'host starts the game');
+  equal(res.data, { start: { roomId: waitRoom, started: true, startedAt } }, 'start snapshot');
+  check(!JSON.stringify(res).includes(waitHostToken), 'start response secret-free');
+  const startsSheet = book.getSheetByName(CRIOS_LIVE_ROOM_SHEETS.STARTS);
+  equal(startsSheet.getLastRow(), 2, 'one start row written');
+  equal(leerLiveRoomRemota(book, waitRoom).room.lastActivityAt, startedAt, 'start counts as room activity');
+
+  check(call(startReq).success && startsSheet.getLastRow() === 2, 'start replay adds nothing');
+  now = new Date(Date.parse(now) + 20 * 1000).toISOString();
+  res = call(request('startLiveRoom', 'req-wait-start-2', { roomId: waitRoom, participantId: 'wait-host', capabilityToken: waitHostToken }));
+  check(res.success && res.data.start.startedAt === startedAt, 'second start keeps the first start time');
+  equal(startsSheet.getLastRow(), 2, 'second start writes no new row');
+
+  start = call(request('getLiveRoomStart', 'req-wait-get-2', { roomId: waitRoom }));
+  equal(start.data.start, { roomId: waitRoom, started: true, startedAt }, 'students see the start');
+
+  // Con el inicio en caché la consulta no lee ninguna hoja.
+  const originalGetSheet = MockBook.prototype.getSheetByName;
+  let sheetReads = 0;
+  MockBook.prototype.getSheetByName = function(name) { sheetReads += 1; return originalGetSheet.call(this, name); };
+  start = call(request('getLiveRoomStart', 'req-wait-get-3', { roomId: waitRoom }));
+  MockBook.prototype.getSheetByName = originalGetSheet;
+  check(start.success && start.data.start.started, 'cached start read succeeds');
+  equal(sheetReads, 0, 'cached start read touches no sheet');
+
+  // Sin caché se lee la hoja y el resultado es el mismo.
+  const originalCache = global.CacheService;
+  global.CacheService = { getScriptCache: () => { throw new Error('cache down'); } };
+  start = call(request('getLiveRoomStart', 'req-wait-get-4', { roomId: waitRoom }));
+  equal(start.data && start.data.start, { roomId: waitRoom, started: true, startedAt }, 'start read falls back to the sheet');
+  global.CacheService = originalCache;
+
+  now = new Date(Date.parse(now) + CRIOS_LIVE_ROOM_IDLE_TIMEOUT_MS + 60000).toISOString();
+  const other = call(request('createLiveRoom', 'req-wait-create-2', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'wait-host-2', capabilityToken: token('wait-host-2') }));
+  check(other.success, 'second waiting room created');
+  now = new Date(Date.parse(now) + CRIOS_LIVE_ROOM_IDLE_TIMEOUT_MS + 60000).toISOString();
+  equal(call(request('getLiveRoomStart', 'req-wait-get-expired', { roomId: other.data.room.roomId })).error.code, 'ROOM_EXPIRED', 'start read reports expired room');
+  equal(call(request('startLiveRoom', 'req-wait-start-expired', { roomId: other.data.room.roomId, participantId: 'wait-host-2', capabilityToken: token('wait-host-2') })).error.code, 'ROOM_EXPIRED', 'expired room cannot start');
+  equal(call(request('getLiveRoomStart', 'req-wait-get-missing', { roomId: 'missing-room' })).error.code, 'ROOM_UNAVAILABLE', 'start read reports missing room');
+}
 check(lockHeld === 0, 'all LiveRoom locks released');
 check(lockWaits === lockReleases, 'LiveRoom locks balanced');
 

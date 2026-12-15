@@ -59,7 +59,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
 
 check(Boolean(api), 'API exported');
-eq(api.version, '1.5.0', 'version');
+eq(api.version, '1.6.0', 'version');
 eq(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 eq(api.contextKey, 'crios-live-room-player-context-v1', 'context key');
 eq(api.expiredMessage, 'Esta sesión finalizó por inactividad.', 'expired message');
@@ -523,6 +523,118 @@ function createDeferred() {
     eq(result.status, 'EXPIRED', 'non-retryable failure is not retried');
     eq(gets, 1, 'non-retryable get called once');
     eq(sleeps.length, 0, 'no backoff for non-retryable failure');
+    controller.destroy();
+  }
+
+  // Sala de espera: el alumno no entra al mapa hasta que el docente inicia.
+  {
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    let started = false; let startReads = 0; let startCode = null;
+    let signalHandler = null;
+    const client = {
+      available: () => true,
+      async getLiveRoom() { return successRoom({room:room()}); },
+      async joinLiveRoom(id, participantId) { return successRoom({room:room(),presence:presence(participantId)}); },
+      async heartbeatLiveRoom(id, participantId) { return successRoom({room:room(),presence:presence(participantId)}); },
+      async getLiveRoomStart(id) {
+        startReads += 1;
+        if (startCode) return {success:false,data:null,error:{code:startCode,message:startCode}};
+        return {success:true,data:{start:{roomId:id,started,startedAt:started?'2026-08-13T23:05:00.000Z':null}},error:null};
+      },
+      forgetCapability() { return true; }
+    };
+    const timeouts = [];
+    const setTimeoutImpl = (fn, ms) => { const t = {ms, live:true}; t.fn = () => { t.live = false; return fn(); }; timeouts.push(t); return timeouts.length; };
+    const clearTimeoutImpl = id => { if (timeouts[id-1]) timeouts[id-1].live = false; };
+    const liveTimeouts = () => timeouts.filter(t => t.live);
+    const waitingChanges = [];
+    const timer = makeTimer();
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> 'player-wait',setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,now:()=>9000,
+      setTimeoutImpl,clearTimeoutImpl,random:()=>0.5,onWaitingChange:w=>waitingChanges.push(w),
+      realtimeTransportFactory:()=>({subscribeRoom(roomId, handler){ signalHandler = handler; return true; },publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-wait'});
+
+    const pending = controller.start(launch);
+    let entered = 0;
+    eq(controller.requestEntry(()=>{ entered += 1; }), false, 'entry held while still connecting');
+    eq(controller.isWaitingForStart(), true, 'waiting while connecting');
+    await pending; await flush();
+    eq(startReads, 1, 'start checked once the player is in the room');
+    eq(entered, 0, 'player stays out while the game has not started');
+    eq(liveTimeouts().length, 1, 'next start check scheduled');
+    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 2500, 'start poll every ~30 s with jitter');
+
+    liveTimeouts()[0].fn(); await flush();
+    eq(startReads, 2, 'poll checks again');
+    eq(entered, 0, 'still waiting');
+
+    started = true;
+    signalHandler({type:'presence-change'});
+    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 2500, 'presence signal does not trigger a start check');
+    signalHandler({type:'game-state-change'});
+    const signalTimer = liveTimeouts();
+    eq(signalTimer.length, 1, 'one pending check after the signal');
+    eq(signalTimer[0].ms, 1500, 'start signal checks within a few seconds');
+    signalTimer[0].fn(); await flush();
+    eq(entered, 1, 'player enters once the teacher starts');
+    eq(controller.isWaitingForStart(), false, 'waiting cleared');
+    eq(JSON.stringify(waitingChanges), JSON.stringify([true,false]), 'overlay shown then hidden');
+    eq(liveTimeouts().length, 0, 'no checks left after start');
+
+    const readsBefore = startReads;
+    eq(controller.requestEntry(()=>{ entered += 1; }), true, 'later entries pass straight through');
+    eq(entered, 2, 'later entry runs immediately');
+    eq(startReads, readsBefore, 'known start needs no request');
+    controller.destroy();
+  }
+
+  for (const [code, label] of [['UNSUPPORTED_OPERATION','server without waiting room'],['ROOM_EXPIRED','expired room']]) {
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const client = {
+      available: () => true,
+      async getLiveRoom() { return successRoom({room:room()}); },
+      async joinLiveRoom(id, participantId) { return successRoom({room:room(),presence:presence(participantId)}); },
+      async heartbeatLiveRoom(id, participantId) { return successRoom({room:room(),presence:presence(participantId)}); },
+      async getLiveRoomStart() { return {success:false,data:null,error:{code,message:code}}; },
+      forgetCapability() { return true; }
+    };
+    const timer = makeTimer();
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> 'player-open',setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,now:()=>9000,
+      setTimeoutImpl:()=>1,clearTimeoutImpl:()=>{},realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-open'});
+    await controller.start(launch);
+    let entered = 0;
+    controller.requestEntry(()=>{ entered += 1; });
+    await flush();
+    eq(entered, 1, label + ' lets the player in');
+    eq(controller.isWaitingForStart(), false, label + ' clears waiting');
+    controller.destroy();
+  }
+
+  {
+    let entered = 0;
+    const idle = api.createPlayerController({client:{available:()=>true,getLiveRoomStart(){ throw new Error('must not run'); }},storage:makeStorage(),setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl:()=>1,clearTimeoutImpl:()=>{}});
+    eq(idle.requestEntry(()=>{ entered += 1; }), true, 'no live room: entry passes through');
+    eq(entered, 1, 'no live room: player enters immediately');
+    const old = api.createPlayerController({client:{available:()=>true},storage:makeStorage(),setIntervalImpl:()=>1,clearIntervalImpl:()=>{}});
+    eq(old.requestEntry(()=>{ entered += 1; }), true, 'client without waiting room: entry passes through');
+    eq(entered, 2, 'client without waiting room: player enters');
+  }
+
+  {
+    // Si la conexión falla mientras espera, el alumno entra igual (como antes de la sala de espera).
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const client = {
+      available: () => true,
+      async getLiveRoom() { return {success:false,data:null,error:{code:'ROOM_EXPIRED',message:'x'}}; },
+      async getLiveRoomStart() { throw new Error('must not run'); },
+      forgetCapability() { return true; }
+    };
+    const controller = api.createPlayerController({client,storage:makeStorage(),setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl:()=>1,clearTimeoutImpl:()=>{},realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}})});
+    const pending = controller.start(launch);
+    let entered = 0;
+    controller.requestEntry(()=>{ entered += 1; });
+    eq(entered, 0, 'held while checking');
+    await pending; await flush();
+    eq(entered, 1, 'terminal error releases the waiting player');
     controller.destroy();
   }
 

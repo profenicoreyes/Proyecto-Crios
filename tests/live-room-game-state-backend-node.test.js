@@ -388,19 +388,21 @@ check(!book.getSheetByName('CRIOS_SALA_ESTADO').rows.flat().join('|').includes('
   const oldRoom=mk('old','campaign-1','pub-1','2026-09-01T10:00:00.000Z');
   check(call(request('joinLiveRoom','clean-join-old',{roomId:oldRoom,participantId:'p-old',capabilityToken:token('p-old')})).success,'old room player joined');
   check(call(request('completeLiveRoomMission','clean-complete-old',{roomId:oldRoom,participantId:'p-old',capabilityToken:token('p-old'),missionId:'energy'})).success,'old room progress stored');
+  check(call(request('startLiveRoom','clean-start-old',{roomId:oldRoom,participantId:'host-old',capabilityToken:token('host-old')})).success,'old room started');
   const formulaRoom=mk('formula','=campaign','pub-formula','2026-09-02T09:00:00.000Z');
   const recentRoom=mk('recent','campaign-1','pub-1','2026-09-02T11:30:00.000Z');
   check(call(request('joinLiveRoom','clean-join-recent',{roomId:recentRoom,participantId:'p-recent',capabilityToken:token('p-recent')})).success,'recent room player joined');
+  check(call(request('startLiveRoom','clean-start-recent',{roomId:recentRoom,participantId:'host-recent',capabilityToken:token('host-recent')})).success,'recent room started');
   const sheetRows=name=>{const sheet=cleanBook.getSheetByName(name);return sheet.getLastRow()<2?[]:sheet.getRange(2,1,sheet.getLastRow()-1,sheet.rows[0].length).getDisplayValues()};
   const roomsBefore=sheetRows('CRIOS_SALAS').length,requestsBefore=sheetRows('CRIOS_SALA_SOLICITUDES').length;
   equal(roomsBefore,3,'three rooms before cleanup');
   const summary=limpiarLiveRoomsVencidasRemota(cleanBook,'2026-09-02T12:00:00.000Z');
-  equal(summary,{rooms:1,presences:2,gameStates:1,requests:3},'cleanup removes only the room expired for more than a day and its rows');
+  equal(summary,{rooms:1,presences:2,gameStates:1,requests:4,starts:1},'cleanup removes only the room expired for more than a day and its rows');
   equal(sheetRows('CRIOS_SALAS').map(row=>row[0]),[formulaRoom,recentRoom],'recent and recently-expired rooms kept in order');
   check(!sheetRows('CRIOS_SALA_PRESENCIAS').some(row=>row[0]===oldRoom),'old room presences removed');
   equal(sheetRows('CRIOS_SALA_PRESENCIAS').length,3,'other presences kept');
   equal(sheetRows('CRIOS_SALA_ESTADO').length,0,'old room game state removed');
-  equal(sheetRows('CRIOS_SALA_SOLICITUDES').length,requestsBefore-3,'only requests older than a day removed');
+  equal(sheetRows('CRIOS_SALA_SOLICITUDES').length,requestsBefore-4,'only requests older than a day removed');
   equal(cleanBook.getSheetByName('CRIOS_SALAS').getCell(1,1),"'=campaign",'kept formula-like values stay escaped');
   // Nada se pierde: lo quitado queda en CRIOS_ARCHIVO_* con ARCHIVED_AT.
   const archived=sheetRows('CRIOS_ARCHIVO_CRIOS_SALAS');
@@ -408,7 +410,9 @@ check(!book.getSheetByName('CRIOS_SALA_ESTADO').rows.flat().join('|').includes('
   equal(cleanBook.getSheetByName('CRIOS_ARCHIVO_CRIOS_SALAS').getRange(1,1,1,8).getDisplayValues()[0].slice(-2),['STATUS','ARCHIVED_AT'],'archive keeps original headers plus ARCHIVED_AT');
   equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_PRESENCIAS').map(row=>row[0]),[oldRoom,oldRoom],'removed presences archived');
   equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_ESTADO').length,1,'removed game state archived');
-  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_SOLICITUDES').length,3,'removed requests archived');
+  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_SOLICITUDES').length,4,'removed requests archived');
+  equal(sheetRows('CRIOS_SALA_INICIOS').map(row=>row[0]),[recentRoom],'only the kept room start remains');
+  equal(sheetRows('CRIOS_ARCHIVO_CRIOS_SALA_INICIOS').map(row=>row[0]),[oldRoom],'removed start archived');
   {
     const failBook=new MockBook();
     const salas=failBook.insertSheet('CRIOS_SALAS');
@@ -422,8 +426,8 @@ check(!book.getSheetByName('CRIOS_SALA_ESTADO').rows.flat().join('|').includes('
   equal(leerLiveRoomRemota(cleanBook,recentRoom).room.status,'active','kept room still readable');
   now='2026-09-02T11:35:00.000Z';
   check(call(request('heartbeatLiveRoom','clean-hb-recent',{roomId:recentRoom,participantId:'p-recent',capabilityToken:token('p-recent')})).success,'kept room still works after cleanup');
-  equal(limpiarLiveRoomsVencidasRemota(cleanBook,'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0},'cleanup is idempotent');
-  equal(limpiarLiveRoomsVencidasRemota(new MockBook(),'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0},'cleanup tolerates missing sheets');
+  equal(limpiarLiveRoomsVencidasRemota(cleanBook,'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0,starts:0},'cleanup is idempotent');
+  equal(limpiarLiveRoomsVencidasRemota(new MockBook(),'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0,starts:0},'cleanup tolerates missing sheets');
   const originalLock=global.LockService;let tried=0,released=0;
   global.LockService={getScriptLock:()=>({tryLock(){tried+=1;return false},releaseLock(){released+=1}})};
   equal(limpiezaDiariaLiveRoom(),{skipped:true},'daily cleanup skips when the lock is busy');

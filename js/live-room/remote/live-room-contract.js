@@ -2,7 +2,7 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var PROTOCOL_VERSION = '1.0';
   var IDLE_TIMEOUT_MS = 10 * 60 * 1000;
   var MAX_PARTICIPANTS = 64;
@@ -12,7 +12,9 @@
     JOIN: 'joinLiveRoom',
     HEARTBEAT: 'heartbeatLiveRoom',
     GET: 'getLiveRoom',
-    GET_ROSTER: 'getLiveRoomRoster'
+    GET_ROSTER: 'getLiveRoomRoster',
+    START: 'startLiveRoom',
+    GET_START: 'getLiveRoomStart'
   });
 
   var ERROR_CODES = Object.freeze({
@@ -50,6 +52,7 @@
   var ROOM_KEYS = Object.freeze(['roomId', 'campaignId', 'publicationId', 'createdAt', 'lastActivityAt', 'expiresAt', 'status']);
   var PRESENCE_KEYS = Object.freeze(['roomId', 'participantId', 'role', 'joinedAt', 'lastSeenAt']);
   var ROSTER_KEYS = Object.freeze(['generatedAt', 'registeredParticipantCount', 'activeParticipantCount', 'activePlayerCount', 'hostConnected', 'participants']);
+  var START_KEYS = Object.freeze(['roomId', 'started', 'startedAt']);
   var ROSTER_PARTICIPANT_KEYS = Object.freeze(['participantId', 'role', 'joinedAt', 'lastSeenAt', 'connected']);
 
   function isPlainObject(value) {
@@ -131,15 +134,15 @@
         if (normalizedString(value.payload.participantId, LIMITS.MAX_PARTICIPANT_ID_LENGTH) !== value.payload.participantId) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'participantId is invalid or not normalized.', '$.payload.participantId'));
         if (!validCapability(value.payload.capabilityToken)) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'capabilityToken is invalid.', '$.payload.capabilityToken'));
       }
-    } else if (value.operation === OPERATIONS.JOIN || value.operation === OPERATIONS.HEARTBEAT || value.operation === OPERATIONS.GET_ROSTER) {
+    } else if (value.operation === OPERATIONS.JOIN || value.operation === OPERATIONS.HEARTBEAT || value.operation === OPERATIONS.GET_ROSTER || value.operation === OPERATIONS.START) {
       if (!exactKeys(value.payload, PARTICIPANT_KEYS)) issues.push(issue(ERROR_CODES.INVALID_REQUEST, value.operation + ' payload shape is invalid.', '$.payload'));
       else {
         if (normalizedString(value.payload.roomId, LIMITS.MAX_ROOM_ID_LENGTH) !== value.payload.roomId) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'roomId is invalid or not normalized.', '$.payload.roomId'));
         if (normalizedString(value.payload.participantId, LIMITS.MAX_PARTICIPANT_ID_LENGTH) !== value.payload.participantId) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'participantId is invalid or not normalized.', '$.payload.participantId'));
         if (!validCapability(value.payload.capabilityToken)) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'capabilityToken is invalid.', '$.payload.capabilityToken'));
       }
-    } else if (value.operation === OPERATIONS.GET) {
-      if (!exactKeys(value.payload, GET_KEYS)) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'getLiveRoom payload shape is invalid.', '$.payload'));
+    } else if (value.operation === OPERATIONS.GET || value.operation === OPERATIONS.GET_START) {
+      if (!exactKeys(value.payload, GET_KEYS)) issues.push(issue(ERROR_CODES.INVALID_REQUEST, value.operation + ' payload shape is invalid.', '$.payload'));
       else if (normalizedString(value.payload.roomId, LIMITS.MAX_ROOM_ID_LENGTH) !== value.payload.roomId) issues.push(issue(ERROR_CODES.INVALID_REQUEST, 'roomId is invalid or not normalized.', '$.payload.roomId'));
     }
     return validation(issues);
@@ -198,6 +201,25 @@
     });
   }
 
+  function createStartLiveRoomRequest(input, requestId) {
+    var source = isPlainObject(input) ? input : {};
+    return buildRequest(OPERATIONS.START, requestId, {
+      roomId: String(source.roomId == null ? '' : source.roomId).trim(),
+      participantId: String(source.participantId == null ? '' : source.participantId).trim(),
+      capabilityToken: String(source.capabilityToken == null ? '' : source.capabilityToken)
+    });
+  }
+
+  function createGetLiveRoomStartRequest(roomId, requestId) {
+    return buildRequest(OPERATIONS.GET_START, requestId, {roomId: String(roomId == null ? '' : roomId).trim()});
+  }
+
+  function validStart(value) {
+    if (!exactKeys(value, START_KEYS) || normalizedString(value.roomId, LIMITS.MAX_ROOM_ID_LENGTH) !== value.roomId) return false;
+    if (value.started === true) return validIsoUtc(value.startedAt);
+    return value.started === false && value.startedAt === null;
+  }
+
   function validRoom(value) {
     return exactKeys(value, ROOM_KEYS) &&
       normalizedString(value.roomId, LIMITS.MAX_ROOM_ID_LENGTH) === value.roomId &&
@@ -247,6 +269,7 @@
 
   function validSuccessData(operation, data) {
     if (operation === OPERATIONS.GET) return exactKeys(data, ['room']) && validRoom(data.room);
+    if (operation === OPERATIONS.START || operation === OPERATIONS.GET_START) return exactKeys(data, ['start']) && validStart(data.start);
     if (operation === OPERATIONS.GET_ROSTER) return exactKeys(data, ['room', 'roster']) && validRoom(data.room) && validRoster(data.roster);
     if (operation === OPERATIONS.CREATE || operation === OPERATIONS.JOIN || operation === OPERATIONS.HEARTBEAT) {
       return exactKeys(data, ['room', 'presence']) && validRoom(data.room) && validPresence(data.presence) && data.room.roomId === data.presence.roomId;
@@ -297,6 +320,8 @@
     createHeartbeatLiveRoomRequest: createHeartbeatLiveRoomRequest,
     createGetLiveRoomRequest: createGetLiveRoomRequest,
     createGetLiveRoomRosterRequest: createGetLiveRoomRosterRequest,
+    createStartLiveRoomRequest: createStartLiveRoomRequest,
+    createGetLiveRoomStartRequest: createGetLiveRoomStartRequest,
     parseResponse: parseResponse
   });
 })();

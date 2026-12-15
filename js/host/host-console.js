@@ -2,9 +2,14 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.5.0';
+  var VERSION = '1.6.0';
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
-  var ROSTER_REFRESH_INTERVAL_MS = 30 * 1000;
+  // La lista se actualiza sola cada minuto; el botón "Actualizar lista" la pide al momento.
+  var ROSTER_REFRESH_INTERVAL_MS = 60 * 1000;
+  // Cuando entran muchos alumnos juntos, las señales de presencia piden la lista como mucho
+  // una vez cada 15 s, en vez de una consulta por alumno.
+  var REALTIME_ROSTER_MIN_GAP_MS = 15 * 1000;
+  var START_RETRY_DELAYS_MS = [1000, 2000, 4000];
   var FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
   var REALTIME_SIGNAL_DEBOUNCE_MS = 300;
   var CLOCK_REFRESH_INTERVAL_MS = 1000;
@@ -151,6 +156,18 @@
     });
   }
 
+  function defaultRealtimeEventIdFactory(){
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return 'game-state-' + window.crypto.randomUUID();
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        var bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        return 'game-state-' + Array.prototype.map.call(bytes, function(byte){ return byte.toString(16).padStart(2, '0'); }).join('');
+      }
+    } catch (ignore) {}
+    return '';
+  }
+
   function defaultGameStateReconciliationFactory(){
     return window.CRIOS_LIVE_ROOM_GAME_STATE_RECONCILIATION || null;
   }
@@ -172,7 +189,14 @@
       ? opts.realtimeTransportFactory
       : defaultRealtimeTransportFactory;
     var gameStateReconciliationFactory = opts.gameStateReconciliationFactory || defaultGameStateReconciliationFactory();
-    var state = {status:'LOADING',context:null,room:null,roster:null,lastSyncAt:null,lastError:null,trend:[],gameState:null,lastGameStateSyncAt:null,lastGameStateError:null};
+    var realtimeEventIdFactory = typeof opts.realtimeEventIdFactory === 'function' ? opts.realtimeEventIdFactory : defaultRealtimeEventIdFactory;
+    var startRetryDelaysMs = Array.isArray(opts.startRetryDelaysMs) ? opts.startRetryDelaysMs.slice() : START_RETRY_DELAYS_MS.slice();
+    var sleepImpl = typeof opts.sleepImpl === 'function' ? opts.sleepImpl : null;
+    // start: null = sin consultar; {supported:false} = servidor sin sala de espera;
+    // {supported:true,started,startedAt} = estado de la sala de espera.
+    var state = {status:'LOADING',context:null,room:null,roster:null,lastSyncAt:null,lastError:null,trend:[],gameState:null,lastGameStateSyncAt:null,lastGameStateError:null,start:null,starting:false,startError:null};
+    var lastRosterRequestAt = null;
+    var startInFlight = null;
     var heartbeatTimer = null;
     var rosterTimer = null;
     var heartbeatInFlight = null;
@@ -268,6 +292,7 @@
 
     async function performRosterRefresh(){
       if (destroyed || state.status !== 'ACTIVE' || !state.context) return state;
+      lastRosterRequestAt = Number(nowImpl());
       var roomId = text(state.context.roomId);
       var participantId = text(state.context.participantId);
       var requestGeneration = presenceRequestGeneration;
@@ -389,10 +414,16 @@
     function scheduleRealtimeRefresh(){
       if (destroyed || state.status !== 'ACTIVE' || !state.context) return;
       if (signalRefreshTimer !== null) return;
+      var delay = REALTIME_SIGNAL_DEBOUNCE_MS;
+      var current = Number(nowImpl());
+      if (lastRosterRequestAt !== null && Number.isFinite(current)) {
+        var elapsed = current - lastRosterRequestAt;
+        if (elapsed >= 0 && elapsed < REALTIME_ROSTER_MIN_GAP_MS) delay = Math.max(delay, REALTIME_ROSTER_MIN_GAP_MS - elapsed);
+      }
       signalRefreshTimer = setTimeoutImpl(function(){
         signalRefreshTimer = null;
         refreshRoster();
-      }, REALTIME_SIGNAL_DEBOUNCE_MS);
+      }, delay);
     }
 
     function attachRealtime(roomId){
@@ -428,6 +459,67 @@
       } catch (ignoreSubscribeError) {
         detachRealtime();
       }
+    }
+
+    // ---- Sala de espera ----
+    function startSnapshot(value){
+      return {supported:true,started:value&&value.started===true,startedAt:value&&value.started===true?text(value.startedAt):null};
+    }
+
+    async function loadStart(){
+      if (destroyed || state.status !== 'ACTIVE' || !state.context) return state;
+      if (!client || typeof client.getLiveRoomStart !== 'function') return emit({start:{supported:false,started:false,startedAt:null}});
+      var roomId = text(state.context.roomId);
+      var participantId = text(state.context.participantId);
+      var requestGeneration = presenceRequestGeneration;
+      var response = await client.getLiveRoomStart(roomId);
+      if (!activePresenceRequest(requestGeneration, roomId, participantId)) return state;
+      if (response && response.success === true && response.data && response.data.start) return emit({start:startSnapshot(response.data.start),startError:null});
+      if (response && response.error && response.error.code === 'UNSUPPORTED_OPERATION') return emit({start:{supported:false,started:false,startedAt:null}});
+      return emit({startError:response && response.error || {code:'LIVE_ROOM_START_READ_FAILED',message:'No se pudo saber si el juego ya empezó.'}});
+    }
+
+    function publishGameStartSignal(roomId){
+      if (!realtimeTransport || typeof realtimeTransport.publishSignal !== 'function') return false;
+      var eventId = text(realtimeEventIdFactory());
+      if (!eventId) return false;
+      var emittedAt;
+      try { emittedAt = new Date(Number(nowImpl())).toISOString(); } catch (ignoreDate) { return false; }
+      try { return realtimeTransport.publishSignal(roomId, {type:GAME_STATE_SIGNAL_TYPE,eventId:eventId,emittedAt:emittedAt}) !== false; }
+      catch (ignorePublish) { return false; }
+    }
+
+    function startGame(){
+      if (startInFlight) return startInFlight;
+      var request = performStartGame();
+      startInFlight = request;
+      request.then(function(){ if (startInFlight === request) startInFlight = null; }, function(){ if (startInFlight === request) startInFlight = null; });
+      return request;
+    }
+
+    async function performStartGame(){
+      if (destroyed || state.status !== 'ACTIVE' || !state.context) return state;
+      if (!client || typeof client.startLiveRoom !== 'function') return emit({start:{supported:false,started:false,startedAt:null}});
+      var roomId = text(state.context.roomId);
+      var participantId = text(state.context.participantId);
+      var requestGeneration = presenceRequestGeneration;
+      emit({starting:true,startError:null});
+      var callOptions = {retryDelaysMs:startRetryDelaysMs,isCancelled:function(){ return destroyed || requestGeneration !== presenceRequestGeneration; }};
+      if (sleepImpl) callOptions.sleepImpl = sleepImpl;
+      var response = await client.startLiveRoom(roomId, participantId, callOptions);
+      if (!activePresenceRequest(requestGeneration, roomId, participantId)) return state;
+      if (!response || response.success !== true || !response.data || !response.data.start) {
+        var error = response && response.error || {code:'LIVE_ROOM_START_FAILED',message:'No se pudo iniciar el juego.'};
+        if (error.code === 'UNSUPPORTED_OPERATION') return emit({starting:false,start:{supported:false,started:false,startedAt:null}});
+        if (['ROOM_EXPIRED','ROOM_UNAVAILABLE','PARTICIPANT_UNAVAILABLE','CAPABILITY_INVALID','CAPABILITY_STORAGE_UNAVAILABLE','HOST_REQUIRED'].indexOf(error.code) >= 0) {
+          emit({starting:false});
+          return fatal(error);
+        }
+        return emit({starting:false,startError:{code:error.code||'LIVE_ROOM_START_FAILED',message:'No se pudo iniciar el juego. Probá de nuevo.'}});
+      }
+      // Avisa a los alumnos en espera para que entren sin esperar su próxima consulta.
+      publishGameStartSignal(roomId);
+      return emit({starting:false,start:startSnapshot(response.data.start),startError:null});
     }
 
     function heartbeat(){
@@ -493,6 +585,8 @@
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration || !state.context || text(state.context.roomId) !== text(context.roomId) || text(state.context.participantId) !== text(context.participantId)) return state;
       await refreshRoster();
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration || !state.context || text(state.context.roomId) !== text(context.roomId) || text(state.context.participantId) !== text(context.participantId)) return state;
+      await loadStart();
+      if (!activePresenceRequest(lifecycleGeneration, text(context.roomId), text(context.participantId))) return state;
       await initializeGameState(context, lifecycleGeneration);
       if (!activePresenceRequest(lifecycleGeneration, text(context.roomId), text(context.participantId))) return state;
       heartbeatTimer = setIntervalImpl(function(){ heartbeat(); }, HEARTBEAT_INTERVAL_MS);
@@ -503,7 +597,7 @@
     function getState(){ return Object.assign({}, state, {trend:state.trend.slice()}); }
     function destroy(){ destroyed = true; resetPresenceRequests(); stopTimers(); stopGameStateReconciliation(); detachRealtime(); }
 
-    return Object.freeze({start:start,heartbeat:heartbeat,refreshRoster:refreshRoster,refreshAfterForeground:refreshAfterForeground,refreshGameState:refreshGameState,setGameStateVisibility:setGameStateVisibility,getState:getState,destroy:destroy});
+    return Object.freeze({start:start,heartbeat:heartbeat,refreshRoster:refreshRoster,refreshAfterForeground:refreshAfterForeground,refreshGameState:refreshGameState,setGameStateVisibility:setGameStateVisibility,startGame:startGame,loadStart:loadStart,getState:getState,destroy:destroy});
   }
 
   function renderTrend(samples){
@@ -595,6 +689,48 @@
     if (!participants.length) list.innerHTML='<div class="host-console__empty">No hay participantes registrados.</div>';
   }
 
+  function formatClock(iso){
+    var time = Date.parse(iso);
+    if (!Number.isFinite(time)) return '';
+    var date = new Date(time);
+    return String(date.getHours()).padStart(2,'0') + ':' + String(date.getMinutes()).padStart(2,'0');
+  }
+
+  function renderWaitingRoom(state){
+    var panel=document.getElementById('hostConsoleWaitingRoom');
+    if(!panel)return;
+    var count=document.getElementById('hostConsoleWaitingCount');
+    var status=document.getElementById('hostConsoleWaitingStatus');
+    var refresh=document.getElementById('hostConsoleRefreshRosterButton');
+    var startButton=document.getElementById('hostConsoleStartGameButton');
+    var active=state.status==='ACTIVE';
+    var start=state.start;
+    var roster=state.roster;
+    var players=roster&&Number.isInteger(roster.activePlayerCount)?roster.activePlayerCount:0;
+    var registeredPlayers=roster&&Array.isArray(roster.participants)?roster.participants.filter(function(p){return p.role!=='host';}).length:0;
+    if(count)count.textContent=roster?(players===1?'1 estudiante conectado':players+' estudiantes conectados')+(registeredPlayers>players?' · '+registeredPlayers+' ingresaron':''):'Todavía no hay datos de la sala';
+    if(refresh)refresh.disabled=!active;
+    panel.dataset.started=String(Boolean(start&&start.started));
+    if(!start){
+      if(status)status.textContent=active?'Consultando la sala de espera…':'';
+      if(startButton){startButton.disabled=true;startButton.hidden=false;}
+      return;
+    }
+    if(start.supported===false){
+      if(status)status.textContent='Este servidor todavía no tiene sala de espera: los estudiantes entran directo al juego.';
+      if(startButton)startButton.hidden=true;
+      return;
+    }
+    if(start.started){
+      var at=formatClock(start.startedAt);
+      if(status)status.textContent='Juego iniciado'+(at?' a las '+at:'')+'. Los estudiantes que lleguen ahora entran directo.';
+      if(startButton)startButton.hidden=true;
+      return;
+    }
+    if(status)status.textContent=state.startError?state.startError.message:(state.starting?'Iniciando el juego…':'Los estudiantes esperan en la sala. Cuando estén todos, tocá "Iniciar juego".');
+    if(startButton){startButton.hidden=false;startButton.disabled=!active||state.starting;}
+  }
+
   function renderGameState(gameState,missionOrder,error){
     var value=document.getElementById('hostConsoleProgressValue');
     var hint=document.getElementById('hostConsoleProgressHint');
@@ -666,6 +802,7 @@
       publicationRef.textContent=context?('Publicación: '+context.campaignId+' / '+context.publicationId):'Publicación: —';
       if(shareButton)shareButton.disabled=!(active&&context&&context.playerHref);
       renderRoster(state.roster);
+      renderWaitingRoom(state);
       renderTrend(state.trend);
       renderGameState(state.gameState,context&&context.missionOrder,state.lastGameStateError);
       if (state.lastError) { notice.hidden=false; notice.textContent=state.status==='EXPIRED'?'Esta sesión finalizó por inactividad.':state.lastError.message; }
@@ -680,6 +817,10 @@
     }
 
     var controller=createController({client:client,onStateChange:render});
+    var refreshRosterButton=document.getElementById('hostConsoleRefreshRosterButton');
+    var startGameButton=document.getElementById('hostConsoleStartGameButton');
+    if(refreshRosterButton)refreshRosterButton.addEventListener('click',function(){controller.refreshRoster();});
+    if(startGameButton)startGameButton.addEventListener('click',function(){controller.startGame();});
     controller.setGameStateVisibility(document.visibilityState!=='hidden');
     controller.start();
     var clockTimer=window.setInterval(updateClock,CLOCK_REFRESH_INTERVAL_MS);
@@ -698,6 +839,7 @@
     rosterRefreshIntervalMs:ROSTER_REFRESH_INTERVAL_MS,
     foregroundRefreshMinIntervalMs:FOREGROUND_REFRESH_MIN_INTERVAL_MS,
     realtimeSignalDebounceMs:REALTIME_SIGNAL_DEBOUNCE_MS,
+    realtimeRosterMinGapMs:REALTIME_ROSTER_MIN_GAP_MS,
     contextKey:CONTEXT_KEY,
     presenceSignalType:PRESENCE_SIGNAL_TYPE,
     gameStateSignalType:GAME_STATE_SIGNAL_TYPE,
@@ -707,7 +849,8 @@
     readContext:readContext,
     buildConsoleHref:buildConsoleHref,
     validateUrlContext:validateUrlContext,
-    createController:createController
+    createController:createController,
+    renderWaitingRoom:renderWaitingRoom
   });
 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bootstrap);else bootstrap();

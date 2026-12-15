@@ -2,7 +2,7 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var ERROR_CODES = Object.freeze({
     CLIENT_UNAVAILABLE: 'LIVE_ROOM_CLIENT_UNAVAILABLE',
     TRANSPORT_FAILED: 'LIVE_ROOM_TRANSPORT_FAILED',
@@ -268,6 +268,35 @@
       return execute(request);
     }
 
+    // Sala de espera. Si el contrato cargado es anterior y no trae estos builders, se responde
+    // UNSUPPORTED_OPERATION y quien llama sigue de largo como antes (el juego no se bloquea).
+    function unsupported(requestId) { return result(false, requestId, null, errorPayload('UNSUPPORTED_OPERATION', 'LiveRoom waiting room is unsupported.', false, null)); }
+
+    async function startLiveRoom(roomId, participantId, callOptions) {
+      var call = callOptions && typeof callOptions === 'object' ? callOptions : {}; var requestId;
+      try { requestId = createRequestId('start', call.requestId); } catch (error) { return clientUnavailable(''); }
+      if (!available()) return clientUnavailable(requestId);
+      if (typeof contract.createStartLiveRoomRequest !== 'function') return unsupported(requestId);
+      var capability = credentials && typeof credentials.get === 'function' ? text(credentials.get(roomId, participantId)) : '';
+      if (!capability) return result(false, requestId, null, errorPayload(ERROR_CODES.CAPABILITY_STORAGE_UNAVAILABLE, 'LiveRoom capability is unavailable in this browser.', false, null));
+      var request;
+      try { request = contract.createStartLiveRoomRequest({roomId:roomId,participantId:participantId,capabilityToken:capability}, requestId); }
+      catch (errorRequest) { return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null)); }
+      // Reintentar es seguro: el servidor repite la respuesta guardada para el mismo requestId.
+      return executeWithRetry(request, call);
+    }
+
+    async function getLiveRoomStart(roomId, callOptions) {
+      var call = callOptions && typeof callOptions === 'object' ? callOptions : {}; var requestId;
+      try { requestId = createRequestId('start-status', call.requestId); } catch (error) { return clientUnavailable(''); }
+      if (!available()) return clientUnavailable(requestId);
+      if (typeof contract.createGetLiveRoomStartRequest !== 'function') return unsupported(requestId);
+      var request;
+      try { request = contract.createGetLiveRoomStartRequest(roomId, requestId); }
+      catch (errorRequest) { return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null)); }
+      return executeWithRetry(request, call);
+    }
+
     function forgetCapability(roomId, participantId) {
       return Boolean(credentials && typeof credentials.remove === 'function' && credentials.remove(roomId, participantId));
     }
@@ -298,6 +327,8 @@
       heartbeatLiveRoom: heartbeatLiveRoom,
       getLiveRoom: getLiveRoom,
       getLiveRoomRoster: getLiveRoomRoster,
+      startLiveRoom: startLiveRoom,
+      getLiveRoomStart: getLiveRoomStart,
       createGameStateClient: createGameStateClient,
       forgetCapability: forgetCapability
     });

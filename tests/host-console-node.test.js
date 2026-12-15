@@ -38,9 +38,10 @@ vm.runInContext(source, context, {filename:sourcePath});
 const api = windowStub.CRIOS_HOST_CONSOLE;
 
 check(Boolean(api), 'host console API exported');
-equal(api.version, '1.5.0', 'version');
+equal(api.version, '1.6.0', 'version');
 equal(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
-equal(api.rosterRefreshIntervalMs, 30000, 'roster interval bounded');
+equal(api.rosterRefreshIntervalMs, 60000, 'roster interval bounded');
+equal(api.realtimeRosterMinGapMs, 15000, 'presence signals refresh the roster at most every 15 s');
 equal(api.foregroundRefreshMinIntervalMs, 30000, 'foreground refresh min interval');
 equal(api.realtimeSignalDebounceMs, 300, 'realtime signal debounce interval');
 equal(api.presenceSignalType, 'presence-change', 'presence signal type explicit');
@@ -164,7 +165,7 @@ function createDeferred(){
     equal(state.trend.length,1,'first roster creates trend sample');
     equal(state.trend[0].count,1,'trend sample reflects player count');
     check(intervals.includes(120000),'heartbeat timer started');
-    check(intervals.includes(30000),'roster timer started');
+    check(intervals.includes(60000),'roster timer started');
     check(states.some(s=>s.status==='ACTIVE'),'active state emitted');
     controller.destroy();
     check(clears.length>=2,'destroy stops both network timers');
@@ -210,7 +211,7 @@ function createDeferred(){
     realtime.publishSignal('room-1',{roomId:'room-1',type:'presence-change',eventId:'evt-1',capability:'secret',participants:[{id:'x'}]});
     realtime.publishSignal('room-1',{roomId:'room-1',type:'presence-change',eventId:'evt-2'});
     equal(timeouts.length,1,'burst of realtime signals is coalesced');
-    equal(timeouts[0].ms,300,'realtime coalescing uses debounce window');
+    check(timeouts[0].ms>14000&&timeouts[0].ms<=15000,'signal right after a roster read waits for the 15 s gap actual='+timeouts[0].ms);
     equal(client.calls.roster.length,1,'signal does not mutate roster directly');
     realtime.publishSignal('room-1',{roomId:'room-1',type:'game-state-change',eventId:'evt-game'});
     equal(timeouts.length,1,'game-state signal does not schedule roster refresh');
@@ -292,7 +293,7 @@ function createDeferred(){
     });
     const state=await controller.start();
     equal(state.status,'ACTIVE','realtime transport failure does not break session');
-    check(intervals.includes(30000),'polling fallback remains active when realtime fails');
+    check(intervals.includes(60000),'polling fallback remains active when realtime fails');
     equal(storage.removes(),0,'realtime transport failure does not clear host context');
   }
 
@@ -711,7 +712,7 @@ function createDeferred(){
   check(source.includes('scheduleRealtimeRefresh'),'realtime signal path and polling path are separate');
   check(source.includes('attachRealtime(context.roomId);'),'realtime signal path attaches after room validation');
   check(source.includes("context.campaignName || 'Campaña publicada'"),'campaign name preferred over technical ids in header');
-  check(source.includes('ROSTER_REFRESH_INTERVAL_MS = 30 * 1000'),'30s polling remains bounded');
+  check(source.includes('ROSTER_REFRESH_INTERVAL_MS = 60 * 1000'),'60s polling remains bounded');
   check(source.includes('FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000'),'host foreground refresh interval source present');
   check(source.includes("url.searchParams.get('roomId')"),'console validates public room id');
   check(!source.includes("searchParams.set('participantId'"),'participant id never added to console URL');
@@ -724,6 +725,71 @@ function createDeferred(){
   check(!/prompt\s*\(/.test(source),'console never prompts for credentials');
   check(!/password/i.test(source),'console has no password concept');
   check(!/deleteLiveRoom|stopLiveRoom|closeLiveRoom/.test(source),'console adds no destructive room operation');
+
+  // Sala de espera: el docente ve cuántos esperan e inicia el juego.
+  {
+    let started=false;const startCalls=[];const startReads=[];
+    const client=makeClient({
+      async getLiveRoomStart(roomId){startReads.push(roomId);return {success:true,data:{start:{roomId,started,startedAt:started?'2026-12-15T13:05:00.000Z':null}},error:null};},
+      async startLiveRoom(roomId,participantId,options){startCalls.push([roomId,participantId,options&&options.retryDelaysMs]);started=true;return {success:true,data:{start:{roomId,started:true,startedAt:'2026-12-15T13:05:00.000Z'}},error:null};}
+    });
+    const realtime=makeRealtimeTransport();
+    const controller=api.createController({client,storage:makeStorage(stored),href:windowStub.location.href,setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl(){return 1;},clearTimeoutImpl(){},realtimeTransportFactory(){return realtime;},realtimeEventIdFactory:()=> 'game-state-evt-start',now:()=>Date.parse('2026-12-15T13:05:00.000Z')});
+    let state=await controller.start();
+    equal(startReads.length,1,'console reads the waiting-room state on start');
+    equal(JSON.stringify(state.start),JSON.stringify({supported:true,started:false,startedAt:null}),'room starts in the waiting room');
+    await Promise.all([controller.startGame(),controller.startGame()]);
+    state=controller.getState();
+    equal(startCalls.length,1,'double click starts once');
+    equal(startCalls[0][1],'host-1','start uses host identity');
+    check(Array.isArray(startCalls[0][2])&&startCalls[0][2].length>0,'start retries transient failures');
+    equal(state.start.started,true,'console records the start');
+    equal(state.start.startedAt,'2026-12-15T13:05:00.000Z','console keeps the start time');
+    const signal=realtime.calls.publish.find(call=>call[1].type==='game-state-change');
+    check(Boolean(signal),'start notifies waiting students in real time');
+    equal(JSON.stringify(signal&&Object.keys(signal[1]).sort()),JSON.stringify(['emittedAt','eventId','type']),'start signal carries no secrets');
+    controller.destroy();
+  }
+  {
+    const client=makeClient({
+      async getLiveRoomStart(){return {success:false,data:null,error:{code:'UNSUPPORTED_OPERATION',message:'x',retryable:false}};},
+      async startLiveRoom(){return {success:false,data:null,error:{code:'SERVER_ERROR',message:'busy',retryable:true}};}
+    });
+    const controller=api.createController({client,storage:makeStorage(stored),href:windowStub.location.href,setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl(){return 1;},clearTimeoutImpl(){},realtimeTransportFactory(){return makeRealtimeTransport();}});
+    let state=await controller.start();
+    equal(state.start.supported,false,'old server: console hides the waiting room');
+    state=await controller.startGame();
+    equal(state.status,'ACTIVE','failed start keeps the console active');
+    check(state.startError&&/Probá de nuevo/.test(state.startError.message),'failed start explains it can be retried');
+    equal(state.starting,false,'failed start clears the busy flag');
+    controller.destroy();
+  }
+  {
+    const old=makeClient();
+    const controller=api.createController({client:old,storage:makeStorage(stored),href:windowStub.location.href,setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl(){return 1;},clearTimeoutImpl(){},realtimeTransportFactory(){return makeRealtimeTransport();}});
+    const state=await controller.start();
+    equal(state.status,'ACTIVE','client without waiting room still starts the console');
+    equal(state.start.supported,false,'client without waiting room marks it unsupported');
+    controller.destroy();
+  }
+  {
+    // Señales de presencia: como mucho una lectura de la lista cada 15 s.
+    let clock=1000000;const timeouts=[];
+    const client=makeClient();const realtime=makeRealtimeTransport();
+    const controller=api.createController({client,storage:makeStorage(stored),href:windowStub.location.href,setIntervalImpl:()=>1,clearIntervalImpl:()=>{},setTimeoutImpl(fn,ms){timeouts.push({fn,ms});return timeouts.length;},clearTimeoutImpl(){},realtimeTransportFactory(){return realtime;},now:()=>clock});
+    await controller.start();
+    clock+=20000;
+    realtime.publishSignal('room-1',{type:'presence-change',eventId:'evt-late'});
+    equal(timeouts[timeouts.length-1].ms,300,'signal long after the last read uses the short debounce');
+    timeouts[timeouts.length-1].fn();await Promise.resolve();
+    clock+=1000;
+    realtime.publishSignal('room-1',{type:'presence-change',eventId:'evt-burst'});
+    equal(timeouts[timeouts.length-1].ms,14000,'signal right after a read waits until 15 s have passed');
+    controller.destroy();
+  }
+  check(html.includes('id="hostConsoleStartGameButton"')&&html.includes('Iniciar juego'),'host page has the start button');
+  check(html.includes('id="hostConsoleRefreshRosterButton"')&&html.includes('Actualizar lista'),'host page has the refresh button');
+  check(typeof api.renderWaitingRoom==='function','waiting room renderer exported');
 
   console.log('HOST_CONSOLE_TEST_TOTAL='+total);
   console.log('HOST_CONSOLE_TEST_FAILED='+failed);

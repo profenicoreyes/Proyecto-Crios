@@ -119,11 +119,25 @@ Hasta publicar la nueva versión, los alumnos siguen usando la anterior.
 
 ### Limpieza diaria (opcional)
 
-Las salas vencidas y sus registros se acumulan en las hojas `CRIOS_SALAS`, `CRIOS_SALA_PRESENCIAS`, `CRIOS_SALA_ESTADO` y `CRIOS_SALA_SOLICITUDES`. Con muchas filas, cada llamada del servidor se vuelve más lenta.
+Las salas vencidas y sus registros se acumulan en las hojas `CRIOS_SALAS`, `CRIOS_SALA_PRESENCIAS`, `CRIOS_SALA_ESTADO`, `CRIOS_SALA_INICIOS` y `CRIOS_SALA_SOLICITUDES`. Con muchas filas, cada llamada del servidor se vuelve más lenta.
 
 - Para activar la limpieza automática, ejecutar una vez `instalarLimpiezaDiariaLiveRoom` desde el editor. Queda programada todos los días cerca de las 3 de la mañana.
-- La limpieza saca de las hojas activas las salas vencidas hace más de 24 horas, sus presencias y estado, y las solicitudes de más de 24 horas. **No borra nada**: cada fila quitada se copia antes a una hoja `CRIOS_ARCHIVO_<hoja>` (por ejemplo `CRIOS_ARCHIVO_CRIOS_SALAS`), con una columna extra `ARCHIVED_AT`. Para deshacer, se copian esas filas de vuelta a su hoja (sin la última columna). No toca publicaciones ni resultados de alumnos.
+- La limpieza saca de las hojas activas las salas vencidas hace más de 24 horas, sus presencias, estado e inicio, y las solicitudes de más de 24 horas. **No borra nada**: cada fila quitada se copia antes a una hoja `CRIOS_ARCHIVO_<hoja>` (por ejemplo `CRIOS_ARCHIVO_CRIOS_SALAS`), con una columna extra `ARCHIVED_AT`. Para deshacer, se copian esas filas de vuelta a su hoja (sin la última columna). No toca publicaciones ni resultados de alumnos.
 - Para limpiar en el momento, ejecutar `limpiezaDiariaLiveRoom`. Si hay una clase en curso y el servidor está ocupado, la limpieza se saltea sin bloquear a nadie.
+
+### Sala de espera (partidas en vivo)
+
+Para que no entren todos al mismo tiempo, cada partida en vivo empieza en una sala de espera:
+
+1. El docente crea la partida y comparte el enlace o el QR desde la consola de mando.
+2. Cada alumno abre el enlace, escribe su nombre, elige el grupo y toca **Continuar campaña**. Queda en la pantalla “Esperando que el docente inicie la partida…”.
+3. En la consola, el panel **Sala de espera** muestra cuántos estudiantes están conectados. **Actualizar lista** vuelve a consultar al momento (la lista también se actualiza sola cada minuto).
+4. Cuando están todos, el docente toca **Iniciar juego**. Los alumnos en espera entran al mapa en pocos segundos (como mucho, unos 30 segundos si la señal en tiempo real no llega).
+5. Quien llegue tarde entra directo, sin esperar. Iniciar dos veces no hace nada nuevo: se conserva la primera hora de inicio.
+
+La consola muestra por ahora la cantidad y un identificador interno de cada participante, no el nombre que escribió el alumno.
+
+Si el servidor todavía no tiene la sala de espera (una versión anterior de Apps Script), la consola lo avisa y los alumnos entran directo, como antes. La hora de inicio de cada sala se guarda en la hoja `CRIOS_SALA_INICIOS`, que la limpieza diaria archiva junto con la sala.
 
 ### Qué esperar en clase
 

@@ -21,7 +21,10 @@ const CRIOS_LIVE_ROOM_OPERATIONS = Object.freeze({
   JOIN: 'joinLiveRoom',
   HEARTBEAT: 'heartbeatLiveRoom',
   GET: 'getLiveRoom',
-  GET_ROSTER: 'getLiveRoomRoster'
+  GET_ROSTER: 'getLiveRoomRoster',
+  // Sala de espera: el docente inicia el juego y los alumnos consultan si ya empezó.
+  START: 'startLiveRoom',
+  GET_START: 'getLiveRoomStart'
 });
 
 const CRIOS_LIVE_ROOM_ERROR_CODES = Object.freeze({
@@ -43,7 +46,8 @@ const CRIOS_LIVE_ROOM_ERROR_CODES = Object.freeze({
 const CRIOS_LIVE_ROOM_SHEETS = Object.freeze({
   ROOMS: 'CRIOS_SALAS',
   PRESENCES: 'CRIOS_SALA_PRESENCIAS',
-  REQUESTS: 'CRIOS_SALA_SOLICITUDES'
+  REQUESTS: 'CRIOS_SALA_SOLICITUDES',
+  STARTS: 'CRIOS_SALA_INICIOS'
 });
 
 const CRIOS_LIVE_ROOM_HEADERS = Object.freeze({
@@ -70,8 +74,16 @@ const CRIOS_LIVE_ROOM_HEADERS = Object.freeze({
     'REQUEST_HASH',
     'RESPONSE_JSON',
     'CREATED_AT'
+  ]),
+  STARTS: Object.freeze([
+    'ROOM_ID',
+    'STARTED_AT',
+    'STARTED_BY'
   ])
 });
+// Un inicio no cambia nunca: una vez leído se recuerda en caché y las consultas de los
+// alumnos en espera ya no tocan la planilla.
+const CRIOS_LIVE_ROOM_START_CACHE_PREFIX = 'CRIOS_LR_START_V1_';
 
 function esObjetoPlanoLiveRoomRemota(valor) {
   if (!valor || typeof valor !== 'object' || Array.isArray(valor)) return false;
@@ -241,17 +253,19 @@ function validarSolicitudLiveRoomRemota(solicitud) {
         !capabilityValidaLiveRoomRemota(payload.capabilityToken)) {
       return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: 'heartbeatLiveRoom payload is invalid.'};
     }
-  } else if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET) {
+  } else if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET ||
+             solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_START) {
     if (!clavesExactasLiveRoomRemota(payload, ['roomId']) ||
         cadenaNormalizadaLiveRoomRemota(payload.roomId, 160) !== payload.roomId) {
-      return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: 'getLiveRoom payload is invalid.'};
+      return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: solicitud.operation + ' payload is invalid.'};
     }
-  } else if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER) {
+  } else if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER ||
+             solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.START) {
     if (!clavesExactasLiveRoomRemota(payload, ['roomId', 'participantId', 'capabilityToken']) ||
         cadenaNormalizadaLiveRoomRemota(payload.roomId, 160) !== payload.roomId ||
         cadenaNormalizadaLiveRoomRemota(payload.participantId, 160) !== payload.participantId ||
         !capabilityValidaLiveRoomRemota(payload.capabilityToken)) {
-      return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: 'getLiveRoomRoster payload is invalid.'};
+      return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: solicitud.operation + ' payload is invalid.'};
     }
   }
   return {ok: true};
@@ -611,6 +625,93 @@ function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
 }
 
+function crearInicioSnapshotLiveRoomRemota(roomId, startedAt) {
+  return {roomId: roomId, started: Boolean(startedAt), startedAt: startedAt || null};
+}
+
+function leerInicioCacheadoLiveRoomRemota(roomId) {
+  const cache = cacheReplayLiveRoomRemota();
+  if (!cache) return '';
+  try {
+    return String(cache.get(CRIOS_LIVE_ROOM_START_CACHE_PREFIX + roomId) || '');
+  } catch (error) {
+    return '';
+  }
+}
+
+function guardarInicioCacheadoLiveRoomRemota(roomId, startedAt) {
+  const cache = cacheReplayLiveRoomRemota();
+  if (!cache) return;
+  try {
+    cache.put(CRIOS_LIVE_ROOM_START_CACHE_PREFIX + roomId, startedAt, CRIOS_LIVE_ROOM_REPLAY_CACHE_SECONDS);
+  } catch (error) {
+    // Sin caché se vuelve a leer la hoja: más lento, mismo resultado.
+  }
+}
+
+function leerInicioLiveRoomRemota(libro, roomId) {
+  const cacheado = leerInicioCacheadoLiveRoomRemota(roomId);
+  if (cacheado) return cacheado;
+  const hoja = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.STARTS, CRIOS_LIVE_ROOM_HEADERS.STARTS);
+  if (!hoja) return '';
+  const fila = buscarFilaExactaLiveRoomRemota(hoja, 1, roomId);
+  if (!fila) return '';
+  const startedAt = hoja.getRange(fila, 2, 1, 1).getDisplayValues()[0][0];
+  if (startedAt) guardarInicioCacheadoLiveRoomRemota(roomId, startedAt);
+  return startedAt;
+}
+
+// Lectura sin candado: los alumnos en espera la consultan de vez en cuando.
+function procesarGetInicioLiveRoomRemota(libro, solicitud) {
+  const roomId = solicitud.payload.roomId;
+  const cacheado = leerInicioCacheadoLiveRoomRemota(roomId);
+  // Si ya empezó, alcanza con la caché: no hace falta leer la sala ni la planilla.
+  if (cacheado) return crearRespuestaLiveRoomRemota(solicitud, true, {start: crearInicioSnapshotLiveRoomRemota(roomId, cacheado)});
+  const nowIso = ahoraIsoLiveRoomRemota();
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, roomId), nowIso, true);
+  if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
+  if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
+  return crearRespuestaLiveRoomRemota(solicitud, true, {start: crearInicioSnapshotLiveRoomRemota(roomId, leerInicioLiveRoomRemota(libro, roomId))});
+}
+
+function procesarIniciarLiveRoomRemota(libro, solicitud, requestHash) {
+  const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
+  if (replay) return replay;
+
+  const nowIso = ahoraIsoLiveRoomRemota();
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
+  if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
+  if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
+
+  const almacenada = leerPresenciaLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId);
+  if (!almacenada) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PARTICIPANT_UNAVAILABLE, 'LiveRoom participant is unavailable.', false);
+  const recibido = hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
+  if (!compararConstanteLiveRoomRemota(almacenada.capabilityHash, recibido)) {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.CAPABILITY_INVALID, 'LiveRoom participant capability is invalid.', false);
+  }
+  if (almacenada.presence.role !== 'host') {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.HOST_REQUIRED, 'Only the LiveRoom host can start the game.', false);
+  }
+
+  // Iniciar dos veces es inofensivo: se conserva la primera hora de inicio.
+  let startedAt = leerInicioLiveRoomRemota(libro, estado.room.roomId);
+  if (!startedAt) {
+    startedAt = nowIso;
+    const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.STARTS, CRIOS_LIVE_ROOM_HEADERS.STARTS);
+    hoja.getRange(hoja.getLastRow() + 1, 1, 1, CRIOS_LIVE_ROOM_HEADERS.STARTS.length).setValues([[
+      textoCeldaLiveRoomRemota(estado.room.roomId),
+      textoCeldaLiveRoomRemota(startedAt),
+      textoCeldaLiveRoomRemota(solicitud.payload.participantId)
+    ]]);
+    guardarInicioCacheadoLiveRoomRemota(estado.room.roomId, startedAt);
+  }
+  tocarRoomLiveRoomRemota(estado.room, nowIso);
+  escribirLiveRoomRemota(libro, estado.room, estado.row);
+  const data = {start: crearInicioSnapshotLiveRoomRemota(estado.room.roomId, startedAt)};
+  guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
+  return crearRespuestaLiveRoomRemota(solicitud, true, data);
+}
+
 function procesarGetLiveRoomRemota(libro, solicitud) {
   const nowIso = ahoraIsoLiveRoomRemota();
   const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso, true);
@@ -687,7 +788,7 @@ function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar, archivo) {
 function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
   const archivo = encabezados => ({libro: libro, encabezados: encabezados, nowIso: nowIso});
   const limite = Date.parse(nowIso) - CRIOS_LIVE_ROOM_CLEANUP_RETENTION_MS;
-  const resumen = {rooms: 0, presences: 0, gameStates: 0, requests: 0};
+  const resumen = {rooms: 0, presences: 0, gameStates: 0, requests: 0, starts: 0};
   const hojaSalas = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.ROOMS, CRIOS_LIVE_ROOM_HEADERS.ROOMS);
   const salasBorradas = new Set();
   resumen.rooms = filtrarFilasHojaLiveRoomRemota(hojaSalas, CRIOS_LIVE_ROOM_HEADERS.ROOMS.length, fila => {
@@ -700,6 +801,9 @@ function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
     const hojaPresencias = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
     resumen.presences = filtrarFilasHojaLiveRoomRemota(hojaPresencias, CRIOS_LIVE_ROOM_HEADERS.PRESENCES.length,
       fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_HEADERS.PRESENCES));
+    const hojaInicios = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.STARTS, CRIOS_LIVE_ROOM_HEADERS.STARTS);
+    resumen.starts = filtrarFilasHojaLiveRoomRemota(hojaInicios, CRIOS_LIVE_ROOM_HEADERS.STARTS.length,
+      fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_HEADERS.STARTS));
     if (typeof CRIOS_LIVE_ROOM_GAME_STATE_SHEET === 'string' && typeof CRIOS_LIVE_ROOM_GAME_STATE_HEADERS !== 'undefined') {
       const hojaEstado = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GAME_STATE_SHEET, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS);
       resumen.gameStates = filtrarFilasHojaLiveRoomRemota(hojaEstado, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS.length,
@@ -746,10 +850,12 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
   // Las lecturas no modifican la planilla: se atienden sin esperar el candado global para
   // no hacer fila detrás de las escrituras de los demás participantes.
   if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET ||
-      solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER) {
+      solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER ||
+      solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_START) {
     try {
       const libroLectura = SpreadsheetApp.getActiveSpreadsheet();
       if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET) return procesarGetLiveRoomRemota(libroLectura, solicitud);
+      if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.GET_START) return procesarGetInicioLiveRoomRemota(libroLectura, solicitud);
       return procesarGetRosterLiveRoomRemota(libroLectura, solicitud);
     } catch (error) {
       return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom server failure.', true);
@@ -776,6 +882,7 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash);
+    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.START) return procesarIniciarLiveRoomRemota(libro, solicitud, requestHash);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.UNSUPPORTED_OPERATION, 'LiveRoom operation is unsupported.', false);
   } catch (error) {
     if (!bloqueoTomado) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, CRIOS_LIVE_ROOM_BUSY_MESSAGE, true);

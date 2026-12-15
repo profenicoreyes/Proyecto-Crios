@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>CRIOS · Consola de mando</title>
   <link rel="stylesheet" href="../css/crios.css">
-  <link rel="stylesheet" href="../css/host-console.css?v=20260814a4003d">
+  <link rel="stylesheet" href="../css/host-console.css?v=20261215waiting">
   <link rel="stylesheet" href="../css/host-game-state.css?v=20260819game-state">
 </head>
 <body>
@@ -24,6 +24,18 @@
     </header>
 
     <section class="host-console__notice" id="hostConsoleNotice" hidden></section>
+
+    <section class="host-console__waiting panel" id="hostConsoleWaitingRoom" aria-label="Sala de espera" data-started="false">
+      <div class="host-console__waiting-copy">
+        <div class="host-console__eyebrow">SALA DE ESPERA</div>
+        <h2 id="hostConsoleWaitingCount">Todavía no hay datos de la sala</h2>
+        <p class="host-console__help" id="hostConsoleWaitingStatus">Consultando la sala de espera…</p>
+      </div>
+      <div class="host-console__waiting-actions">
+        <button class="btn secondary" type="button" id="hostConsoleRefreshRosterButton" disabled>Actualizar lista</button>
+        <button class="btn" type="button" id="hostConsoleStartGameButton" disabled>Iniciar juego</button>
+      </div>
+    </section>
 
     <section class="host-console__metrics" aria-label="Resumen de la partida">
       <article class="host-metric host-metric--players panel">
@@ -146,15 +158,15 @@
   <script src="../js/live-room/live-room-model.js"></script>
   <script src="../js/live-room/live-room-game-state-model.js"></script>
   <script src="../js/live-room/live-room-game-state-reconciliation.js"></script>
-  <script src="../js/live-room/remote/live-room-contract.js"></script>
+  <script src="../js/live-room/remote/live-room-contract.js?v=20261215waiting"></script>
   <script src="../js/live-room/remote/live-room-game-state-contract.js"></script>
-  <script src="../js/live-room/remote/live-room-client.js"></script>
+  <script src="../js/live-room/remote/live-room-client.js?v=20261215waiting"></script>
   <script src="../js/live-room/remote/live-room-game-state-client.js"></script>
   <script src="../js/live-room/remote/live-room-browser-bootstrap.js"></script>
   <script src="../js/live-room/realtime/live-room-realtime-transport.js"></script>
   <script src="../js/live-room/realtime/firebase-live-room-realtime-provider.js"></script>
   <script src="../js/vendor/qrcode-generator/qrcode.js"></script>
   <script src="../js/host/host-share.js?v=20260814a4003d"></script>
-  <script src="../js/host/host-console.js?v=20260819game-state"></script>
+  <script src="../js/host/host-console.js?v=20261215waiting"></script>
 </body>
 </html>
