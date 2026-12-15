@@ -97,3 +97,36 @@ Esta guía cubre el recorrido feliz aceptado de CRIOS MVP 1.0. No documenta como
 - sincronización remota;
 - compatibilidad universal con dispositivos y navegadores;
 - escenarios publicados específicos de rollback posterior a Progress, respuesta incorrecta y game over, que conservan evidencia parcial.
+
+## 9. Servidor de Apps Script: mantenimiento docente (diciembre 2026)
+
+Las secciones anteriores describen el recorrido local de MVP 1.0. Desde entonces CRIOS suma salas en vivo, consola de mando y guardado de resultados en la planilla de Google mediante Apps Script. Esta sección resume lo que conviene saber para usarlo en clase.
+
+### Actualizar el servidor
+
+1. Abrir el proyecto de Apps Script vinculado a la planilla.
+2. Reemplazar el contenido de `Code.gs`, `LiveRoomBackend.gs`, `LiveRoomGameStateBackend.gs` y `PublicationBackend.gs` por los de `backend/google-apps-script/` de la rama publicada.
+3. **Implementar → Gestionar implementaciones → Editar → Nueva versión → Implementar.** La URL del servidor no cambia.
+
+Hasta publicar la nueva versión, los alumnos siguen usando la anterior.
+
+### Resultados de los alumnos
+
+- Cada partida se escribe en **Hoja 1** y en la hoja **GRUPO - …** de su grupo. Si una sesión se actualiza, se reescribe su misma fila.
+- El guardado de resultados ya no espera detrás del tráfico de las salas en vivo: usa su propio turno.
+- Si aun así el servidor está muy ocupado, el envío no se pierde: queda en la hoja **CRIOS_RESULTADOS_PENDIENTES** y se pasa a su hoja el siguiente guardado. Esa hoja normalmente está vacía; no hace falta tocarla.
+- Si al final de la clase quedan filas en **CRIOS_RESULTADOS_PENDIENTES**, ejecutar a mano la función `procesarResultadosPendientes` desde el editor de Apps Script.
+
+### Limpieza diaria (opcional)
+
+Las salas vencidas y sus registros se acumulan en las hojas `CRIOS_SALAS`, `CRIOS_SALA_PRESENCIAS`, `CRIOS_SALA_ESTADO` y `CRIOS_SALA_SOLICITUDES`. Con muchas filas, cada llamada del servidor se vuelve más lenta.
+
+- Para activar la limpieza automática, ejecutar una vez `instalarLimpiezaDiariaLiveRoom` desde el editor. Queda programada todos los días cerca de las 3 de la mañana.
+- La limpieza borra de forma definitiva las salas vencidas hace más de 24 horas, sus presencias y estado, y las solicitudes de más de 24 horas. No toca publicaciones ni resultados de alumnos.
+- Para limpiar en el momento, ejecutar `limpiezaDiariaLiveRoom`. Si hay una clase en curso y el servidor está ocupado, la limpieza se saltea sin bloquear a nadie.
+
+### Qué esperar en clase
+
+- La primera vez que se abre una campaña el servidor la verifica completa; después la sirve desde caché durante 6 horas.
+- El juego carga sus scripts en 5 paquetes en lugar de 59 archivos, y la conexión en vivo (Firebase) solo se descarga al entrar a una sala.
+- Apps Script tiene una demora propia de varios segundos por llamada. Antes de una clase grande, conviene una prueba corta con 2 o 3 dispositivos.

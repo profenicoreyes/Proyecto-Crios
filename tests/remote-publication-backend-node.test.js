@@ -63,7 +63,7 @@ let lockHeld=0, lockWaits=0, lockReleases=0, uuid=0;
 global.SpreadsheetApp={getActiveSpreadsheet:()=>book};
 global.PropertiesService={getScriptProperties:()=>({getProperty:k=>props.get(k)||null})};
 global.CacheService={getScriptCache:()=>({get:k=>cacheValues.get(k)||null,put:(k,v)=>cacheValues.set(k,String(v))})};
-global.LockService={getScriptLock:()=>({waitLock(){lockHeld++;lockWaits++;},releaseLock(){lockHeld--;lockReleases++;}})};
+global.LockService={getScriptLock:()=>({waitLock(){lockHeld++;lockWaits++;},tryLock(){lockHeld++;lockWaits++;return true;},releaseLock(){lockHeld--;lockReleases++;}})};
 global.Utilities={
   DigestAlgorithm:{SHA_256:'sha256'}, Charset:{UTF_8:'utf8'},
   newBlob(data){const b=Buffer.isBuffer(data)?data: Array.isArray(data)?Buffer.from(data.map(x=>x<0?x+256:x)):Buffer.from(String(data),'utf8');return {getBytes:()=>Array.from(b).map(x=>x>127?x-256:x),getDataAsString:()=>b.toString('utf8')}} ,

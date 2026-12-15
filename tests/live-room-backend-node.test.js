@@ -93,7 +93,7 @@ const publications = new Map([
 ]);
 
 global.SpreadsheetApp = { getActiveSpreadsheet: () => book };
-global.LockService = { getScriptLock: () => ({ waitLock() { lockHeld += 1; lockWaits += 1; }, releaseLock() { lockHeld -= 1; lockReleases += 1; } }) };
+global.LockService = { getScriptLock: () => ({ waitLock() { lockHeld += 1; lockWaits += 1; }, tryLock() { lockHeld += 1; lockWaits += 1; return true; }, releaseLock() { lockHeld -= 1; lockReleases += 1; } }) };
 global.Utilities = {
   DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
   computeDigest(_alg, text) { return Array.from(crypto.createHash('sha256').update(String(text), 'utf8').digest()).map(x => x > 127 ? x - 256 : x); },

@@ -352,11 +352,37 @@ También permanecen como decisiones independientes:
 - evaluar, solo con nueva evidencia, si RuntimeCore o NavigationCore deben avanzar desde captura estable hacia factorías puras sin registro global;
 - ampliar Studio con nuevos handlers, tipos de misión, escenarios y taxonomías.
 
+### Rendimiento y robustez del servidor (diciembre 2026)
+
+Trabajo sin identificador de etapa, entregado en tres ramas que se aplican en orden sobre `main`:
+
+1. `fix/live-room-lock-and-player-retry`: el turno de las salas (`LockService`) se toma dentro de `try`; si el servidor está ocupado responde un `SERVER_ERROR` reintentable en lugar de una página de error. El jugador reintenta y el ingreso a la sala es idempotente.
+2. `perf/live-room-lockless-reads`: las lecturas (`GET`, `GET_ROSTER`, estado de juego) no toman el turno, y el orden de misiones queda en caché 6 horas.
+3. `perf/server-and-load-improvements`:
+	- el trabajo puro (hashes, lectura de la publicación al crear sala, orden de misiones al completar) se hace antes de tomar el turno;
+	- caché de 6 horas para publicaciones verificadas;
+	- limpieza diaria opcional (`instalarLimpiezaDiariaLiveRoom`) de salas vencidas hace más de 24 horas y de solicitudes viejas;
+	- los 59 scripts del juego se cargan en 5 paquetes generados por `tools/build-runtime-bundles.js` (ver `WORKFLOW.md`, sección 7);
+	- el SDK de Firebase se descarga solo al conectar una sala.
+4. `fix/results-save-lock`: el guardado de resultados (`Code.gs`) valida antes de pedir turno, usa el bloqueo del documento (separado del de las salas), espera hasta 25 s y, si no consigue turno, deja el envío en `CRIOS_RESULTADOS_PENDIENTES` para escribirlo en el siguiente guardado. Antes, un `waitLock` vencido descartaba el resultado sin aviso, porque el navegador envía con `no-cors` y no puede reintentar.
+
+Medición previa (prueba T1, 6 usuarios): cada llamada a Apps Script tardaba entre 10 y 20 s (p50 12,6 s, p95 19,9 s). La hoja `CRIOS_SALA_SOLICITUDES` tenía 985 filas, casi todas de heartbeat.
+
+Estado: regresión Node 40/40 suites aprobadas. Falta medir el efecto real. La prueba de capacidad T1 queda en pausa y se reemplaza por una prueba de clase con 2 o 3 dispositivos.
+
+Próximos pasos:
+
+- publicar la nueva versión de Apps Script y unir las ramas a `main`;
+- prueba de clase corta y registro de tiempos;
+- decidir si se instala la limpieza diaria;
+- retomar T1 en un equipo con más memoria, si se necesita evidencia de carga alta;
+- adaptar el arnés de T1 a la carga por paquetes si depende de rutas de scripts individuales.
+
 ## Capacidades futuras
 
 Permanecen futuras hasta contar con implementación y evidencia específicas:
 
-- validación de capacidad y estabilidad para cargas altas sostenidas (por ejemplo, cohortes grandes simultáneas) más allá del smoke funcional multi-actor ya aprobado;
+- validación de capacidad y estabilidad para cargas altas sostenidas (T1 en pausa desde diciembre 2026) (por ejemplo, cohortes grandes simultáneas) más allá del smoke funcional multi-actor ya aprobado;
 - desconexión autoritativa inmediata ante cierre abrupto, si una decisión de arquitectura la prioriza;
 - datos pedagógicos, respuestas, resultados y métricas avanzadas en la consola de mando;
 - declarar `published` como modo principal cuando una entrada explícita ya no sea necesaria;

@@ -38,14 +38,26 @@ function doPost(e) {
     return responder(procesarSolicitudPublicacionRemota(datos.request, {}));
   }
 
-  const bloqueo = LockService.getScriptLock();
-  bloqueo.waitLock(10000);
+  return responder(guardarResultadoSesion(datos));
+}
+
+// Guardado de resultados de alumnos.
+// El navegador envía estos datos con fetch no-cors: nunca ve la respuesta ni puede
+// reintentar. Por eso el servidor no debe perder un envío aunque haya mucho tráfico:
+// 1. valida antes de pedir turno;
+// 2. usa el bloqueo del documento, distinto del bloqueo que usan las salas en vivo,
+//    así los resultados no hacen fila detrás de las llamadas de las salas;
+// 3. si igual no consigue turno a tiempo, deja el envío en la hoja de pendientes
+//    (appendRow no necesita turno) y lo escribe el próximo guardado que lo consiga.
+const NOMBRE_HOJA_PENDIENTES = 'CRIOS_RESULTADOS_PENDIENTES';
+const ESPERA_TURNO_RESULTADOS_MS = 25000;
+const MAX_PENDIENTES_POR_LLAMADA = 50;
+
+function guardarResultadoSesion(datos) {
+  const idSesion = textoSeguro(datos && datos.idSesion);
+  const grupo = textoSeguro(datos && datos.grupo);
 
   try {
-    const libro = SpreadsheetApp.getActiveSpreadsheet();
-    const idSesion = textoSeguro(datos.idSesion);
-    const grupo = textoSeguro(datos.grupo);
-
     if (!idSesion) {
       throw new Error('Falta el ID de sesión.');
     }
@@ -54,25 +66,127 @@ function doPost(e) {
       throw new Error('Falta el grupo.');
     }
 
-    const hojaGeneral = obtenerOCrearHoja(libro, NOMBRE_HOJA_GENERAL);
-    const hojaGrupo = obtenerOCrearHoja(libro, nombreSeguroDeHoja(grupo));
+    nombreSeguroDeHoja(grupo);
+  } catch (errorValidacion) {
+    return {ok: false, error: String(errorValidacion)};
+  }
 
-    prepararEncabezados(hojaGeneral);
-    prepararEncabezados(hojaGrupo);
+  let bloqueo = null;
+  let tieneTurno = false;
 
-    const resultadoGeneral = guardarOActualizar(hojaGeneral, datos);
-    const resultadoGrupo = guardarOActualizar(hojaGrupo, datos);
+  try {
+    bloqueo = obtenerBloqueoResultados();
+    tieneTurno = bloqueo.tryLock(ESPERA_TURNO_RESULTADOS_MS);
+    const libro = SpreadsheetApp.getActiveSpreadsheet();
 
-    return responder({
+    if (!tieneTurno) {
+      encolarResultadoPendiente(libro, datos);
+      return {ok: true, accion: 'en_cola', idSesion: idSesion};
+    }
+
+    procesarResultadosPendientesConTurno(libro);
+    const resultado = escribirResultadoSesion(libro, datos);
+
+    return {
       ok: true,
-      accion: resultadoGrupo.accion,
-      fila: resultadoGrupo.fila,
-      hoja: hojaGrupo.getName(),
-      hojaGeneral: hojaGeneral.getName(),
+      accion: resultado.accion,
+      fila: resultado.fila,
+      hoja: resultado.hoja,
+      hojaGeneral: resultado.hojaGeneral,
       idSesion: idSesion
-    });
+    };
   } catch (error) {
-    return responder({ok: false, error: String(error)});
+    return {ok: false, error: String(error)};
+  } finally {
+    if (tieneTurno) {
+      bloqueo.releaseLock();
+    }
+  }
+}
+
+function obtenerBloqueoResultados() {
+  const bloqueoDocumento = typeof LockService.getDocumentLock === 'function'
+    ? LockService.getDocumentLock()
+    : null;
+  return bloqueoDocumento || LockService.getScriptLock();
+}
+
+function escribirResultadoSesion(libro, datos) {
+  const grupo = textoSeguro(datos.grupo);
+  const hojaGeneral = obtenerOCrearHoja(libro, NOMBRE_HOJA_GENERAL);
+  const hojaGrupo = obtenerOCrearHoja(libro, nombreSeguroDeHoja(grupo));
+
+  prepararEncabezados(hojaGeneral);
+  prepararEncabezados(hojaGrupo);
+
+  guardarOActualizar(hojaGeneral, datos);
+  const resultadoGrupo = guardarOActualizar(hojaGrupo, datos);
+
+  return {
+    accion: resultadoGrupo.accion,
+    fila: resultadoGrupo.fila,
+    hoja: hojaGrupo.getName(),
+    hojaGeneral: hojaGeneral.getName()
+  };
+}
+
+function encolarResultadoPendiente(libro, datos) {
+  const hoja = obtenerOCrearHoja(libro, NOMBRE_HOJA_PENDIENTES);
+  // El JSON empieza siempre con "{", así que la hoja nunca lo toma como fórmula.
+  hoja.appendRow([
+    new Date().toISOString(),
+    textoSeguro(datos.idSesion),
+    JSON.stringify(datos)
+  ]);
+}
+
+// Debe llamarse con el turno de resultados tomado.
+function procesarResultadosPendientesConTurno(libro) {
+  const hoja = libro.getSheetByName(NOMBRE_HOJA_PENDIENTES);
+  if (!hoja) return 0;
+
+  const ultimaFila = hoja.getLastRow();
+  if (ultimaFila < 1) return 0;
+
+  const cantidad = Math.min(ultimaFila, MAX_PENDIENTES_POR_LLAMADA);
+  const filas = hoja.getRange(1, 1, cantidad, 3).getDisplayValues();
+
+  filas.forEach(fila => {
+    let pendiente = null;
+    try {
+      pendiente = JSON.parse(String(fila[2] || ''));
+    } catch (errorParseo) {
+      pendiente = null;
+    }
+    if (!pendiente || !textoSeguro(pendiente.idSesion) || !textoSeguro(pendiente.grupo)) {
+      return;
+    }
+    try {
+      escribirResultadoSesion(libro, pendiente);
+    } catch (errorPendiente) {
+      // Un pendiente roto no frena a los demás ni al envío actual.
+      console.warn('No se pudo escribir un resultado pendiente: ' + String(errorPendiente));
+    }
+  });
+
+  // Los envíos nuevos se agregan siempre al final, así que borrar las primeras
+  // filas solo quita las que ya se procesaron. Una hoja no puede quedar sin filas.
+  if (cantidad >= hoja.getMaxRows()) {
+    hoja.insertRowsAfter(hoja.getMaxRows(), 1);
+  }
+  hoja.deleteRows(1, cantidad);
+  return cantidad;
+}
+
+// Para correr a mano desde el editor de Apps Script si quedaron pendientes.
+function procesarResultadosPendientes() {
+  const bloqueo = obtenerBloqueoResultados();
+  if (!bloqueo.tryLock(ESPERA_TURNO_RESULTADOS_MS)) {
+    return {ok: false, ocupado: true};
+  }
+  try {
+    const procesados = procesarResultadosPendientesConTurno(SpreadsheetApp.getActiveSpreadsheet());
+    return {ok: true, procesados: procesados};
   } finally {
     bloqueo.releaseLock();
   }
