@@ -62,3 +62,7 @@ Los documentos de planificación no prueban implementación. Chronicle puede ayu
 Detenerse y esperar decisión cuando aparecen rutas inesperadas, existe una contradicción de contrato, una afirmación no puede demostrarse, una validación cambia la comprensión o se requiere stage, commit, push o ampliación de alcance sin autorización.
 
 No continuar automáticamente con otro sprint después de cerrar una tarea.
+
+## 7. Paquetes de scripts del juego
+
+`index.html` carga la mayoría de sus scripts desde paquetes generados en `js/dist/`. Los archivos fuente en `js/` siguen siendo la referencia. Después de cambiar cualquier script que cargue el juego, regenerar con `node tools/build-runtime-bundles.js` y versionar los paquetes junto con el cambio. La prueba `tests/runtime-bundles-node.test.js` falla si un paquete quedó desactualizado. Para sumar un script nuevo al juego, agregarlo en `RUNTIME_LAYOUT` de ese mismo archivo, en el lugar que le corresponde.

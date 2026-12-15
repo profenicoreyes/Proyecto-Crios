@@ -2,7 +2,7 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var APP_NAME = 'crios-live-room-realtime';
   var ROOT_PATH = 'liveRoomSignals';
   var SIGNAL_TYPE = 'presence-change';
@@ -11,6 +11,52 @@
   var MAX_TEXT_LENGTH = 160;
   var MAX_SEEN_EVENT_IDS = 512;
   var ATTACH_RETRY_MS = 2000;
+  // El SDK de Firebase se descarga recién cuando una sala en vivo lo necesita, no al abrir
+  // el juego. app-compat va primero; auth y database dependen de él.
+  var FIREBASE_SDK_URLS = Object.freeze([
+    'https://www.gstatic.com/firebasejs/12.16.0/firebase-app-compat.js',
+    'https://www.gstatic.com/firebasejs/12.16.0/firebase-auth-compat.js',
+    'https://www.gstatic.com/firebasejs/12.16.0/firebase-database-compat.js'
+  ]);
+  var sdkLoadPromise = null;
+
+  function sdkReady(api){
+    return Boolean(api && typeof api.initializeApp === 'function' && typeof api.auth === 'function' && typeof api.database === 'function');
+  }
+
+  function loadScript(url){
+    return new Promise(function(resolve, reject){
+      var doc = window.document;
+      if (!doc || typeof doc.createElement !== 'function') { reject(new Error('Document unavailable.')); return; }
+      var parent = doc.head || doc.documentElement || doc.body;
+      if (!parent || typeof parent.appendChild !== 'function') { reject(new Error('Document unavailable.')); return; }
+      var script = doc.createElement('script');
+      script.src = url;
+      script.async = false;
+      script.onload = function(){ resolve(); };
+      script.onerror = function(){
+        try { if (script.parentNode) script.parentNode.removeChild(script); } catch (ignoreRemoveError) {}
+        reject(new Error('Firebase SDK failed to load.'));
+      };
+      parent.appendChild(script);
+    });
+  }
+
+  function loadFirebaseSdk(){
+    if (sdkReady(window.firebase)) return Promise.resolve(window.firebase);
+    if (!sdkLoadPromise) {
+      var attempt = loadScript(FIREBASE_SDK_URLS[0]).then(function(){
+        return Promise.all([loadScript(FIREBASE_SDK_URLS[1]), loadScript(FIREBASE_SDK_URLS[2])]);
+      }).then(function(){
+        if (!sdkReady(window.firebase)) throw new Error('Firebase SDK is incomplete.');
+        return window.firebase;
+      });
+      sdkLoadPromise = attempt;
+      // Si la descarga falla, el próximo reintento de conexión vuelve a intentarla.
+      attempt.catch(function(){ if (sdkLoadPromise === attempt) sdkLoadPromise = null; });
+    }
+    return sdkLoadPromise;
+  }
 
   function text(value){
     if (typeof value !== 'string') return '';
@@ -48,6 +94,13 @@
 
     function firebaseApi(){ return deps.firebase || window.firebase || null; }
 
+    function resolveFirebase(){
+      var api = firebaseApi();
+      if (api) return Promise.resolve(api);
+      var loader = typeof deps.loadFirebaseSdk === 'function' ? deps.loadFirebaseSdk : loadFirebaseSdk;
+      return Promise.resolve().then(loader).then(function(){ return firebaseApi(); }, function(){ return null; });
+    }
+
     function awaitAnonymous(auth){
       if (!auth || typeof auth.signInAnonymously !== 'function') return Promise.resolve(null);
       try { return Promise.resolve(auth.signInAnonymously()).catch(function(){ return null; }); }
@@ -56,8 +109,7 @@
 
     function connect(){
       if (connectionPromise) return connectionPromise;
-      var attempt = Promise.resolve().then(function(){
-        var firebase = firebaseApi();
+      var attempt = resolveFirebase().then(function(firebase){
         if (destroyed || !isCompleteConfig(config) || !firebase || typeof firebase.initializeApp !== 'function') return null;
         var app = null;
         if (typeof firebase.app === 'function') {
@@ -211,6 +263,8 @@
     signalType:SIGNAL_TYPE,
     signalTypes:SIGNAL_TYPES,
     attachRetryMs:ATTACH_RETRY_MS,
+    sdkUrls:FIREBASE_SDK_URLS,
+    loadFirebaseSdk:loadFirebaseSdk,
     maxSeenEventIds:MAX_SEEN_EVENT_IDS,
     isCompleteConfig:isCompleteConfig,
     signalPayload:signalPayload,

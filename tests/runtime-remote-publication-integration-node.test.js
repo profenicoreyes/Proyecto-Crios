@@ -339,7 +339,7 @@ function responseFor(url, publication, mutate) {
 
   const adapterSource = fs.readFileSync(path.join(repo, 'js/runtime/bootstrap/runtime-bootstrap-adapter.js'), 'utf8');
   const criosSource = fs.readFileSync(path.join(repo, 'js/crios.js'), 'utf8');
-  const indexSource = fs.readFileSync(path.join(repo, 'index.html'), 'utf8');
+  const indexSource = require(path.join(repo, 'tools', 'build-runtime-bundles.js')).readEffectiveRuntimeHtml(repo);
 
   check(adapterSource.indexOf('publicationReaders') >= 0, 'adapter has reader injection seam');
   check(criosSource.indexOf('CRIOS_RUNTIME_REMOTE_PUBLICATION_BOOTSTRAP') >= 0, 'crios composes runtime remote bootstrap');

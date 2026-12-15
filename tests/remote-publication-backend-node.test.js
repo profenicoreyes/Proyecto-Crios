@@ -178,6 +178,9 @@ const chunkRows=chunkSheet.getRange(2,1,chunkSheet.getLastRow()-1,3).getDisplayV
 const corruptIndex=chunkRows.findIndex(row=>row[0]===pubf.publicationId);
 ok(corruptIndex>=0,'formula publication chunk located');
 chunkSheet.setCell(1+corruptIndex,2,"'not-valid-base64-@@");
+// A verified immutable publication is served from cache; corruption is detected on a cold read.
+r=callRemote(gf,'');ok(r.success,'verified publication keeps being served from cache after sheet corruption');
+for(const key of Array.from(cacheValues.keys()))if(key.startsWith('CRIOS_PUB_READ_V1_'))cacheValues.delete(key);
 r=callRemote(gf,'');eq(r.error.code,'PUBLICATION_UNAVAILABLE','corrupt publication is neutral unavailable');validate(r,gf,'corrupt get neutral response');
 
 // restore exact publication by leaving corruption isolated; doGet transport uses camp-a/pub2
@@ -222,6 +225,52 @@ const capacitySheet=capacityBook.insertSheet('CRIOS_PUBLICACIONES');
 capacitySheet.getRange(1,1,1,12).setValues([['PUBLICATION_ID','CAMPAIGN_ID','VERSION','SCHEMA_VERSION','CONTENT_HASH','SOURCE_DRAFT_REVISION','CREATED_AT','STATUS','CONTENT_BYTES','CHUNK_COUNT','REQUEST_ID','REQUEST_HASH']]);
 capacitySheet.getLastRow=()=>5001;
 const capacity=validarCupoNuevaPublicacionRemota(capacityBook);eq(capacity.code,'WRITE_CAPACITY_REACHED','storage capacity guard blocks new publication');
+
+// verified immutable publications are cached for concurrent readers
+{
+  const clearReadCache=()=>{for(const key of Array.from(cacheValues.keys()))if(key.startsWith('CRIOS_PUB_READ_V1_'))cacheValues.delete(key);};
+  clearReadCache();
+  const bigContent={x:'big',text:'é'.repeat(70000)};
+  r=callRemote(makePub(bigContent,'camp-cache','rev-cache','req-cache-pub'));ok(r.success,'large publication for cache');
+  const cachedPub=r.data.publication;
+  const originalGetSheet=book.getSheetByName.bind(book);
+  let sheetReads=0;
+  book.getSheetByName=name=>{sheetReads+=1;return originalGetSheet(name)};
+  const first=leerPublicacionVerificadaRemota(book,cachedPub.publicationId);
+  ok(first&&first.publication.publicationId===cachedPub.publicationId,'cold read returns publication');
+  ok(sheetReads>0,'cold read uses the sheet');
+  const parts=Array.from(cacheValues.keys()).filter(key=>key.startsWith('CRIOS_PUB_READ_V1_')&&/_\d+$/.test(key));
+  ok(parts.length>1,'large publication cached in several parts');
+  ok(parts.every(key=>!key.includes(cachedPub.publicationId)),'cache keys are hashed');
+  sheetReads=0;
+  const second=leerPublicacionVerificadaRemota(book,cachedPub.publicationId);
+  eq(sheetReads,0,'warm read does not touch the sheet');
+  eq(second,first,'warm read returns the same verified publication');
+  second.publication.content.text='mutated';
+  eq(leerPublicacionVerificadaRemota(book,cachedPub.publicationId).publication.content.text,bigContent.text,'cached value is not shared between callers');
+  cacheValues.delete(parts[0]);sheetReads=0;
+  ok(leerPublicacionVerificadaRemota(book,cachedPub.publicationId),'missing cache part falls back to the sheet');
+  ok(sheetReads>0,'missing cache part triggers a sheet read');
+  const metaKey=Array.from(cacheValues.keys()).find(key=>key.startsWith('CRIOS_PUB_READ_V1_')&&!/_\d+$/.test(key));
+  cacheValues.set(metaKey,'{broken');sheetReads=0;
+  ok(leerPublicacionVerificadaRemota(book,cachedPub.publicationId),'corrupt cache index falls back to the sheet');
+  ok(sheetReads>0,'corrupt cache index triggers a sheet read');
+  const otherKey=claveCacheLecturaPublicacionRemota(pub2.publicationId);
+  clearReadCache();
+  leerPublicacionVerificadaRemota(book,cachedPub.publicationId);
+  for(const key of Array.from(cacheValues.keys()))if(key.startsWith(claveCacheLecturaPublicacionRemota(cachedPub.publicationId)))cacheValues.set(key.replace(claveCacheLecturaPublicacionRemota(cachedPub.publicationId),otherKey),cacheValues.get(key));
+  const swapped=leerPublicacionVerificadaRemota(book,pub2.publicationId);
+  eq(swapped&&swapped.publication.publicationId,pub2.publicationId,'cache entry for another publication is never returned');
+  const cacheNormal=global.CacheService;
+  global.CacheService={getScriptCache:()=>{throw new Error('cache down')}};
+  ok(leerPublicacionVerificadaRemota(book,cachedPub.publicationId),'publication read works when the cache service fails');
+  global.CacheService={getScriptCache:()=>({get:()=>null,put(){throw new Error('cache full')}})};
+  ok(leerPublicacionVerificadaRemota(book,cachedPub.publicationId),'publication read works when cache writes fail');
+  global.CacheService=cacheNormal;
+  book.getSheetByName=originalGetSheet;
+  ok(!leerPublicacionVerificadaRemota(book,'missing-publication'),'missing publication is not cached as present');
+  clearReadCache();
+}
 
 ok(lockHeld===0,'all locks released');
 console.log('BACKEND_TEST_STATUS=PASS');

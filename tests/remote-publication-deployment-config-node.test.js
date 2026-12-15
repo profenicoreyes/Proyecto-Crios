@@ -101,7 +101,7 @@ check(bridgeSource.indexOf('localStorage') < 0, 'bridge has no localStorage');
 check(bridgeSource.indexOf('sessionStorage') < 0, 'bridge has no sessionStorage');
 check(bridgeSource.indexOf('fetch(') < 0, 'bridge has no network');
 
-const mainHtml = fs.readFileSync(path.join(repo, 'index.html'), 'utf8');
+const mainHtml = require(path.join(repo, 'tools', 'build-runtime-bundles.js')).readEffectiveRuntimeHtml(repo);
 const studioHtml = fs.readFileSync(path.join(repo, 'studio/index.html'), 'utf8');
 
 const mainOrder = [

@@ -182,7 +182,7 @@ function makeContext() {
   const renderer = read('js/studio/render/studio-renderer.js');
   const studio = read('js/studio/studio.js');
   const validator = read('js/servicios/campaign-validator.js');
-  const mainHtml = read('index.html');
+  const mainHtml = require(path.join(repo, 'tools', 'build-runtime-bundles.js')).readEffectiveRuntimeHtml(repo);
   const studioHtml = read('studio/index.html');
 
   check(renderer.includes('Estimación automática'), 'Studio renders derived metadata heading');

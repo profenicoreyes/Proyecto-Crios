@@ -1,0 +1,4782 @@
+(function bootstrapCriosTrace() {
+'use strict';
+
+var VERSION = '1.0.0';
+var CAPACITY = 2000;
+var TRACE_COUNTER = 0;
+var CORRELATION_COUNTER = 0;
+var VALID_EXPERIMENT_IDS = {
+  'RT-001': true,
+  'RT-002': true,
+  'RT-003': true,
+  'RT-004': true,
+  'RT-005': true,
+  'RT-006': true,
+  'RT-007': true,
+  'RT-008': true
+};
+
+var REQUIRED_EVENT_FIELDS = [
+  'sourceFile',
+  'sourceFunction',
+  'phase',
+  'sessionId',
+  'missionId',
+  'screenBefore',
+  'screenAfter',
+  'currentMissionIndexBefore',
+  'currentMissionIndexAfter',
+  'currentMissionIdBefore',
+  'currentMissionIdAfter',
+  'evaluationBefore',
+  'evaluationAfter',
+  'finalizedBefore',
+  'finalizedAfter',
+  'transmissionQueuedBefore',
+  'transmissionQueuedAfter',
+  'gameOverBefore',
+  'gameOverAfter',
+  'persisted',
+  'transmitted',
+  'visibleEffect',
+  'error',
+  'metadata'
+];
+
+var state = {
+  available: true,
+  armed: false,
+  recording: false,
+  experimentId: null,
+  traceId: null,
+  sequence: 0,
+  events: []
+};
+
+function safeNowIso() {
+  try {
+    return new Date().toISOString();
+  } catch (error) {
+    return null;
+  }
+}
+
+function safePerformanceNow() {
+  try {
+    if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+      return Number(performance.now());
+    }
+  } catch (error) {
+  }
+  return null;
+}
+
+function sanitizePrefix(prefix) {
+  var text = String(prefix || '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  return text || 'corr';
+}
+
+function createTraceIdInternal() {
+  TRACE_COUNTER += 1;
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+      return 'trace-' + crypto.randomUUID();
+    }
+  } catch (error) {
+  }
+
+  var ts = Date.now().toString(36);
+  var seq = TRACE_COUNTER.toString(36);
+  var rnd = Math.random().toString(36).slice(2, 10);
+  return 'trace-' + ts + '-' + seq + '-' + rnd;
+}
+
+function createCorrelationId(prefix) {
+  CORRELATION_COUNTER += 1;
+  var clean = sanitizePrefix(prefix);
+  return clean + '-' + Date.now().toString(36) + '-' + CORRELATION_COUNTER.toString(36);
+}
+
+function isDomNode(value) {
+  return value && typeof value === 'object' && typeof value.nodeType === 'number' && typeof value.nodeName === 'string';
+}
+
+function summarizeDomNode(node) {
+  var id = null;
+  var className = null;
+  try {
+    id = node.id ? String(node.id) : null;
+  } catch (error) {
+  }
+  try {
+    className = node.className ? String(node.className) : null;
+  } catch (error) {
+  }
+  return {
+    nodeType: Number(node.nodeType),
+    nodeName: String(node.nodeName || ''),
+    id: id,
+    className: className
+  };
+}
+
+function truncateString(value) {
+  var str = String(value);
+  return str.length > 1000 ? str.slice(0, 1000) : str;
+}
+
+function safeClone(value, depth, seen) {
+  if (depth > 5) {
+    return '[MaxDepth]';
+  }
+
+  if (value === null) return null;
+
+  var valueType = typeof value;
+  if (valueType === 'string') return truncateString(value);
+  if (valueType === 'number' || valueType === 'boolean') return value;
+  if (valueType === 'undefined') return '[Undefined]';
+  if (valueType === 'function') return '[Function]';
+  if (valueType === 'symbol') return '[Symbol]';
+  if (valueType === 'bigint') return String(value);
+
+  if (value instanceof Date) {
+    var ms = value.getTime();
+    return Number.isFinite(ms) ? value.toISOString() : '[InvalidDate]';
+  }
+
+  if (value instanceof Error) {
+    return {
+      name: truncateString(value.name || 'Error'),
+      message: truncateString(value.message || ''),
+      stack: value.stack ? truncateString(value.stack) : null
+    };
+  }
+
+  if (isDomNode(value)) {
+    return summarizeDomNode(value);
+  }
+
+  if (!value || valueType !== 'object') {
+    return '[Unserializable]';
+  }
+
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.set(value, true);
+
+  if (Array.isArray(value)) {
+    var outArray = [];
+    var maxItems = Math.min(value.length, 100);
+    for (var i = 0; i < maxItems; i += 1) {
+      outArray.push(safeClone(value[i], depth + 1, seen));
+    }
+    seen.delete(value);
+    return outArray;
+  }
+
+  var outObject = {};
+  var keys = Object.keys(value);
+  var maxKeys = Math.min(keys.length, 100);
+  for (var j = 0; j < maxKeys; j += 1) {
+    var key = keys[j];
+    outObject[key] = safeClone(value[key], depth + 1, seen);
+  }
+
+  seen.delete(value);
+  return outObject;
+}
+
+function cloneEventRecord(eventRecord) {
+  return safeClone(eventRecord, 0, new Map());
+}
+
+function normalizePayload(payload) {
+  var source = payload && typeof payload === 'object' ? payload : {};
+  var normalized = {};
+
+  for (var i = 0; i < REQUIRED_EVENT_FIELDS.length; i += 1) {
+    normalized[REQUIRED_EVENT_FIELDS[i]] = null;
+  }
+
+  for (var k = 0; k < REQUIRED_EVENT_FIELDS.length; k += 1) {
+    var field = REQUIRED_EVENT_FIELDS[k];
+    if (Object.prototype.hasOwnProperty.call(source, field)) {
+      normalized[field] = source[field];
+    }
+  }
+
+  normalized.evaluationBefore = safeClone(normalized.evaluationBefore, 0, new Map());
+  normalized.evaluationAfter = safeClone(normalized.evaluationAfter, 0, new Map());
+  normalized.visibleEffect = safeClone(normalized.visibleEffect, 0, new Map());
+  normalized.error = safeClone(normalized.error, 0, new Map());
+  normalized.metadata = safeClone(normalized.metadata, 0, new Map());
+
+  if (normalized.sourceFile !== null) normalized.sourceFile = String(normalized.sourceFile);
+  if (normalized.sourceFunction !== null) normalized.sourceFunction = String(normalized.sourceFunction);
+  if (normalized.phase !== null) normalized.phase = String(normalized.phase);
+
+  return normalized;
+}
+
+function pushEvent(eventRecord) {
+  state.events.push(eventRecord);
+  if (state.events.length > CAPACITY) {
+    state.events.shift();
+  }
+}
+
+function isAvailable() {
+  return state.available === true;
+}
+
+function isArmed() {
+  return state.armed === true;
+}
+
+function isRecording() {
+  return state.recording === true;
+}
+
+function enable() {
+  state.armed = true;
+  if (!VALID_EXPERIMENT_IDS[state.experimentId || '']) {
+    state.recording = false;
+  }
+  return true;
+}
+
+function disable() {
+  state.armed = false;
+  state.recording = false;
+  return true;
+}
+
+function startExperiment(experimentId) {
+  var nextId = String(experimentId || '');
+  if (!VALID_EXPERIMENT_IDS[nextId]) {
+    return false;
+  }
+
+  state.armed = true;
+  state.recording = true;
+  state.experimentId = nextId;
+  state.traceId = createTraceIdInternal();
+  state.sequence = 0;
+  state.events.length = 0;
+  return true;
+}
+
+function stopExperiment() {
+  state.recording = false;
+  state.armed = true;
+  return true;
+}
+
+function clear() {
+  state.events.length = 0;
+  state.sequence = 0;
+  if (state.recording) {
+    state.traceId = createTraceIdInternal();
+  }
+  return true;
+}
+
+function getEvents() {
+  var out = [];
+  for (var i = 0; i < state.events.length; i += 1) {
+    out.push(cloneEventRecord(state.events[i]));
+  }
+  return out;
+}
+
+function exportEvents() {
+  return JSON.stringify(getEvents());
+}
+
+function status() {
+  return {
+    available: isAvailable(),
+    armed: isArmed(),
+    recording: isRecording(),
+    experimentId: state.experimentId,
+    traceId: state.traceId,
+    sequence: state.sequence,
+    eventCount: state.events.length,
+    capacity: CAPACITY,
+    version: VERSION
+  };
+}
+
+function emit(eventType, payload) {
+  try {
+    if (!state.recording) return false;
+
+    if (typeof eventType !== 'string') return false;
+    var typeText = eventType.trim();
+    if (!typeText) return false;
+
+    var normalized = normalizePayload(payload);
+
+    state.sequence += 1;
+
+    var eventRecord = {
+      sequence: state.sequence,
+      traceId: state.traceId,
+      experimentId: state.experimentId,
+      timestamp: safeNowIso(),
+      performanceTime: safePerformanceNow(),
+      eventType: typeText,
+      sourceFile: normalized.sourceFile,
+      sourceFunction: normalized.sourceFunction,
+      phase: normalized.phase,
+      sessionId: normalized.sessionId,
+      missionId: normalized.missionId,
+      screenBefore: normalized.screenBefore,
+      screenAfter: normalized.screenAfter,
+      currentMissionIndexBefore: normalized.currentMissionIndexBefore,
+      currentMissionIndexAfter: normalized.currentMissionIndexAfter,
+      currentMissionIdBefore: normalized.currentMissionIdBefore,
+      currentMissionIdAfter: normalized.currentMissionIdAfter,
+      evaluationBefore: normalized.evaluationBefore,
+      evaluationAfter: normalized.evaluationAfter,
+      finalizedBefore: normalized.finalizedBefore,
+      finalizedAfter: normalized.finalizedAfter,
+      transmissionQueuedBefore: normalized.transmissionQueuedBefore,
+      transmissionQueuedAfter: normalized.transmissionQueuedAfter,
+      gameOverBefore: normalized.gameOverBefore,
+      gameOverAfter: normalized.gameOverAfter,
+      persisted: normalized.persisted,
+      transmitted: normalized.transmitted,
+      visibleEffect: normalized.visibleEffect,
+      error: normalized.error,
+      metadata: normalized.metadata
+    };
+
+    pushEvent(eventRecord);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function applyUrlFlags() {
+  try {
+    var params = new URLSearchParams(window.location.search || '');
+    if (params.get('criosTrace') === '1') {
+      enable();
+      var experimentId = params.get('criosExperiment');
+      if (experimentId) {
+        startExperiment(experimentId);
+      }
+    }
+  } catch (error) {
+  }
+}
+
+window.CRIOS_TRACE = Object.freeze({
+  version: VERSION,
+  isAvailable: isAvailable,
+  isArmed: isArmed,
+  isRecording: isRecording,
+  startExperiment: startExperiment,
+  stopExperiment: stopExperiment,
+  enable: enable,
+  disable: disable,
+  emit: emit,
+  getEvents: getEvents,
+  export: exportEvents,
+  clear: clear,
+  status: status,
+  createCorrelationId: createCorrelationId
+});
+
+applyUrlFlags();
+})();
+
+;
+/* ---- js/publication/publication-model.js ---- */
+/* CRIOS Publication Core — model and primitives */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  if (Object.isFrozen(core)) {
+    throw new Error('CRIOS Publication Core: API already frozen before model initialization.');
+  }
+  core.__internals = core.__internals || {};
+  var internals = core.__internals;
+
+  var SEVERITY = Object.freeze({
+    ERROR: 'ERROR',
+    WARNING: 'WARNING',
+    INFO: 'INFO'
+  });
+
+  var RECORD_STATUS = Object.freeze({
+    VALIDATING: 'VALIDATING',
+    REJECTED: 'REJECTED',
+    READY: 'READY',
+    PUBLISHING: 'PUBLISHING',
+    PUBLISHED: 'PUBLISHED',
+    FAILED: 'FAILED'
+  });
+
+  var ERROR_CODES = Object.freeze({
+    INVALID_DRAFT: 'INVALID_DRAFT',
+    VALIDATION_FAILED: 'VALIDATION_FAILED',
+    DRAFT_REVISION_CONFLICT: 'DRAFT_REVISION_CONFLICT',
+    CAMPAIGN_ID_MISSING: 'CAMPAIGN_ID_MISSING',
+    DUPLICATE_ID: 'DUPLICATE_ID',
+    MISSING_REFERENCE: 'MISSING_REFERENCE',
+    RUNTIME_INCOMPATIBLE: 'RUNTIME_INCOMPATIBLE',
+    SERIALIZATION_FAILED: 'SERIALIZATION_FAILED',
+    CANONICALIZATION_FAILED: 'CANONICALIZATION_FAILED',
+    HASH_FAILED: 'HASH_FAILED',
+    PUBLICATION_PERSISTENCE_FAILED: 'PUBLICATION_PERSISTENCE_FAILED',
+    RECORD_PERSISTENCE_FAILED: 'RECORD_PERSISTENCE_FAILED',
+    SCHEMA_VERSION_UNSUPPORTED: 'SCHEMA_VERSION_UNSUPPORTED'
+  });
+
+  var CONSTANTS = Object.freeze({
+    severity: SEVERITY,
+    recordStatus: RECORD_STATUS,
+    errorCodes: ERROR_CODES
+  });
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  }
+
+  function isDomNode(value) {
+    return !!(value && typeof value === 'object' && typeof value.nodeType === 'number' && typeof value.nodeName === 'string');
+  }
+
+  function isPromiseLike(value) {
+    return !!(value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function');
+  }
+
+  function createCoreError(code, message, metadata) {
+    var error = new Error(String(message || code || 'Publication core error'));
+    error.code = code || ERROR_CODES.INVALID_DRAFT;
+    error.metadata = metadata || null;
+    return error;
+  }
+
+  function cloneStrict(value, seen, path) {
+    var valueType = typeof value;
+    if (value === null) return null;
+    if (valueType === 'string' || valueType === 'boolean') return value;
+    if (valueType === 'number') {
+      if (!Number.isFinite(value)) {
+        throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Non-finite number at ' + path + '.');
+      }
+      return value;
+    }
+    if (valueType === 'undefined') {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Undefined value at ' + path + '.');
+    }
+    if (valueType === 'function') {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Function value is not serializable at ' + path + '.');
+    }
+    if (valueType === 'symbol') {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Symbol value is not serializable at ' + path + '.');
+    }
+    if (valueType === 'bigint') {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'BigInt value is not serializable at ' + path + '.');
+    }
+
+    if (isDomNode(value)) {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'DOM node is not serializable at ' + path + '.');
+    }
+    if (isPromiseLike(value)) {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Promise-like value is not serializable at ' + path + '.');
+    }
+
+    if (seen.has(value)) {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Circular reference detected at ' + path + '.');
+    }
+    seen.set(value, true);
+
+    if (Array.isArray(value)) {
+      var outArray = new Array(value.length);
+      for (var i = 0; i < value.length; i += 1) {
+        outArray[i] = cloneStrict(value[i], seen, path + '[' + i + ']');
+      }
+      seen.delete(value);
+      return outArray;
+    }
+
+    if (!isPlainObject(value)) {
+      throw createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Only plain objects are allowed at ' + path + '.');
+    }
+
+    var outObject = {};
+    var keys = Object.keys(value);
+    for (var j = 0; j < keys.length; j += 1) {
+      var key = keys[j];
+      outObject[key] = cloneStrict(value[key], seen, path + '.' + key);
+    }
+    seen.delete(value);
+    return outObject;
+  }
+
+  function deepClone(value) {
+    return cloneStrict(value, new Map(), '$');
+  }
+
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i += 1) {
+      deepFreeze(value[keys[i]]);
+    }
+    return Object.freeze(value);
+  }
+
+  function createValidationIssue(input) {
+    var src = isPlainObject(input) ? input : {};
+    var issue = {
+      code: String(src.code || ERROR_CODES.INVALID_DRAFT),
+      severity: String(src.severity || SEVERITY.ERROR),
+      level: String(src.level || 'structural'),
+      path: src.path == null ? '' : String(src.path),
+      message: String(src.message || 'Validation issue.'),
+      metadata: src.metadata == null ? null : deepClone(src.metadata)
+    };
+    return deepFreeze(issue);
+  }
+
+  function createPublicationCandidate(input) {
+    var src = isPlainObject(input) ? input : {};
+    var candidate = {
+      campaignId: String(src.campaignId || '').trim(),
+      draftRevision: String(src.draftRevision || '').trim(),
+      schemaVersion: String(src.schemaVersion || '').trim(),
+      content: deepClone(src.content || {})
+    };
+    return deepFreeze(candidate);
+  }
+
+  function createPublishedCampaign(input) {
+    var src = isPlainObject(input) ? input : {};
+    var publication = {
+      campaignId: String(src.campaignId || '').trim(),
+      publicationId: String(src.publicationId || '').trim(),
+      version: Number(src.version),
+      schemaVersion: String(src.schemaVersion || '').trim(),
+      contentHash: String(src.contentHash || '').trim(),
+      content: deepClone(src.content || {})
+    };
+    return deepFreeze(publication);
+  }
+
+  function createPublicationRecord(input) {
+    var src = isPlainObject(input) ? input : {};
+    var record = {
+      publicationId: String(src.publicationId || '').trim(),
+      campaignId: String(src.campaignId || '').trim(),
+      version: Number(src.version),
+      schemaVersion: String(src.schemaVersion || '').trim(),
+      contentHash: String(src.contentHash || '').trim(),
+      sourceDraftRevision: String(src.sourceDraftRevision || '').trim(),
+      createdAt: String(src.createdAt || '').trim(),
+      status: String(src.status || RECORD_STATUS.FAILED)
+    };
+    return deepFreeze(record);
+  }
+
+  function createPublicationResult(input) {
+    var src = isPlainObject(input) ? input : {};
+    var validation = src.validation == null ? null : deepClone(src.validation);
+    var error = src.error == null ? null : deepClone(src.error);
+    var result = {
+      success: Boolean(src.success),
+      publication: src.publication == null ? null : deepClone(src.publication),
+      record: src.record == null ? null : deepClone(src.record),
+      validation: validation,
+      error: error
+    };
+    return deepFreeze(result);
+  }
+
+  function isPublishedCampaign(value) {
+    if (!isPlainObject(value)) return false;
+    if (typeof value.campaignId !== 'string' || value.campaignId.trim() === '') return false;
+    if (typeof value.publicationId !== 'string' || value.publicationId.trim() === '') return false;
+    if (!Number.isInteger(value.version) || value.version <= 0) return false;
+    if (typeof value.schemaVersion !== 'string' || value.schemaVersion.trim() === '') return false;
+    if (typeof value.contentHash !== 'string' || value.contentHash.trim() === '') return false;
+    return isPlainObject(value.content);
+  }
+
+  function isPublicationResult(value) {
+    if (!isPlainObject(value)) return false;
+    var keys = Object.keys(value).sort();
+    var expected = ['error', 'publication', 'record', 'success', 'validation'];
+    if (keys.length !== expected.length) return false;
+    for (var i = 0; i < expected.length; i += 1) {
+      if (keys[i] !== expected[i]) return false;
+    }
+    if (typeof value.success !== 'boolean') return false;
+    if (value.success === true) {
+      return value.publication != null && value.record != null && value.error == null;
+    }
+    return value.publication == null && value.record == null && value.error != null;
+  }
+
+  internals.constants = CONSTANTS;
+  internals.isPlainObject = isPlainObject;
+  internals.deepClone = deepClone;
+  internals.deepFreeze = deepFreeze;
+  internals.createCoreError = createCoreError;
+  internals.createValidationIssueModel = createValidationIssue;
+  internals.createPublicationCandidateModel = createPublicationCandidate;
+  internals.createPublishedCampaignModel = createPublishedCampaign;
+  internals.createPublicationRecordModel = createPublicationRecord;
+  internals.createPublicationResultModel = createPublicationResult;
+  internals.isPublishedCampaign = isPublishedCampaign;
+  internals.isPublicationResult = isPublicationResult;
+
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-normalizer.js ---- */
+/* CRIOS Publication Core — draft normalization */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals) {
+    throw new Error('CRIOS Publication Core: model must be loaded before normalizer.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+
+  var TRANSIENT_KEYS = Object.freeze({
+    currentScreen: true,
+    pantallas: true,
+    progress: true,
+    progreso: true,
+    lives: true,
+    vidas: true,
+    sessionId: true,
+    session: true,
+    runtime: true,
+    trace: true,
+    traces: true,
+    dom: true,
+    element: true,
+    callback: true,
+    callbacks: true,
+    promise: true,
+    timer: true,
+    timeout: true,
+    interval: true,
+    raf: true,
+    uiState: true,
+    modalOpen: true,
+    searchQuery: true,
+    selectedTab: true,
+    feedback: true,
+    hintUsed: true,
+    attempts: true,
+    answer: true
+  });
+
+  var ENVELOPE_METADATA_KEYS = Object.freeze({
+    campaignId: true,
+    draftRevision: true,
+    version: true,
+    schemaVersion: true
+  });
+
+  function normalizeString(value) {
+    return typeof value === 'string' ? value.trim() : value;
+  }
+
+  function resolveCampaignId(content, options) {
+    var optId = options && typeof options.campaignId === 'string' ? options.campaignId.trim() : '';
+    if (optId) return optId;
+
+    var ownCampaignId = content && typeof content.campaignId === 'string' ? content.campaignId.trim() : '';
+    if (ownCampaignId) return ownCampaignId;
+
+    var ownId = content && (typeof content.id === 'string' || typeof content.id === 'number')
+      ? String(content.id).trim()
+      : '';
+
+    if (ownId) {
+      if (typeof CAMPANAS_CRIOS !== 'undefined' && CAMPANAS_CRIOS && CAMPANAS_CRIOS[ownId] && CAMPANAS_CRIOS[ownId].id) {
+        return String(CAMPANAS_CRIOS[ownId].id).trim();
+      }
+      return ownId;
+    }
+
+    if (typeof CAMPANA_INICIAL_ID === 'string' && CAMPANA_INICIAL_ID.trim()) {
+      return CAMPANA_INICIAL_ID.trim();
+    }
+
+    return '';
+  }
+
+  function resolveDraftRevision(content, options) {
+    if (content && content.draftRevision != null && String(content.draftRevision).trim() !== '') {
+      return String(content.draftRevision).trim();
+    }
+
+    if (content && content.version != null && String(content.version).trim() !== '') {
+      return String(content.version).trim();
+    }
+
+    if (options && options.draftRevision != null && String(options.draftRevision).trim() !== '') {
+      return String(options.draftRevision).trim();
+    }
+
+    return '';
+  }
+
+  function sanitizeValue(value) {
+    if (Array.isArray(value)) {
+      var outputArray = new Array(value.length);
+      for (var i = 0; i < value.length; i += 1) {
+        outputArray[i] = sanitizeValue(value[i]);
+      }
+      return outputArray;
+    }
+
+    if (!value || typeof value !== 'object') {
+      return normalizeString(value);
+    }
+
+    if (!internals.isPlainObject(value)) {
+      return value;
+    }
+
+    var out = {};
+    var keys = Object.keys(value);
+    for (var j = 0; j < keys.length; j += 1) {
+      var key = keys[j];
+      if (TRANSIENT_KEYS[key] === true) continue;
+      out[key] = sanitizeValue(value[key]);
+    }
+    return out;
+  }
+
+  function stripEnvelopeMetadata(content) {
+    if (!internals.isPlainObject(content)) return content;
+    var out = {};
+    var keys = Object.keys(content);
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (ENVELOPE_METADATA_KEYS[key] === true) continue;
+      out[key] = content[key];
+    }
+    return out;
+  }
+
+  function normalizeDraft(draft, options) {
+    if (!internals.isPlainObject(draft)) {
+      throw internals.createCoreError(ERROR_CODES.INVALID_DRAFT, 'Draft must be a plain object.');
+    }
+
+    var rawClone = internals.deepClone(draft);
+    var sourceContent = sanitizeValue(rawClone);
+    var content = stripEnvelopeMetadata(sourceContent);
+
+    var normalized = {
+      campaignId: resolveCampaignId(sourceContent, options || {}),
+      draftRevision: resolveDraftRevision(sourceContent, options || {}),
+      schemaVersion: options && typeof options.schemaVersion === 'string' && options.schemaVersion.trim()
+        ? options.schemaVersion.trim()
+        : '2.0',
+      content: content
+    };
+
+    return internals.deepFreeze(normalized);
+  }
+
+  internals.normalizeDraft = normalizeDraft;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-validator.js ---- */
+/* CRIOS Publication Core — validation and candidate */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals || typeof internals.normalizeDraft !== 'function') {
+    throw new Error('CRIOS Publication Core: normalizer must be loaded before validator.');
+  }
+
+  var CONSTANTS = internals.constants;
+  var ERROR_CODES = CONSTANTS.errorCodes;
+  var SEVERITY = CONSTANTS.severity;
+
+  var SUPPORTED_SCHEMA_VERSIONS = Object.freeze({
+    '2.0': true,
+    '1.0.0': true
+  });
+
+  function createIssue(code, severity, level, path, message, metadata) {
+    return internals.createValidationIssueModel({
+      code: code,
+      severity: severity,
+      level: level,
+      path: path,
+      message: message,
+      metadata: metadata || null
+    });
+  }
+
+  function collectMissionIds(content) {
+    var ids = [];
+    if (!content || !Array.isArray(content.misiones)) return ids;
+    for (var i = 0; i < content.misiones.length; i += 1) {
+      var item = content.misiones[i];
+      if (item && typeof item === 'object' && item.id != null && String(item.id).trim() !== '') {
+        ids.push(String(item.id).trim());
+      } else if ((typeof item === 'string' || typeof item === 'number') && String(item).trim() !== '') {
+        ids.push(String(item).trim());
+      }
+    }
+    return ids;
+  }
+
+  function validateStructural(normalized) {
+    var issues = [];
+
+    if (!internals.isPlainObject(normalized)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$', 'Normalized draft must be a plain object.'));
+      return issues;
+    }
+
+    if (typeof normalized.campaignId !== 'string' || normalized.campaignId.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.CAMPAIGN_ID_MISSING, SEVERITY.ERROR, 'structural', '$.campaignId', 'campaignId is required.'));
+    }
+
+    if (typeof normalized.draftRevision !== 'string' || normalized.draftRevision.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$.draftRevision', 'draftRevision is required.'));
+    }
+
+    if (typeof normalized.schemaVersion !== 'string' || normalized.schemaVersion.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.SCHEMA_VERSION_UNSUPPORTED, SEVERITY.ERROR, 'structural', '$.schemaVersion', 'schemaVersion is required.'));
+    } else if (!SUPPORTED_SCHEMA_VERSIONS[normalized.schemaVersion]) {
+      issues.push(createIssue(ERROR_CODES.SCHEMA_VERSION_UNSUPPORTED, SEVERITY.ERROR, 'structural', '$.schemaVersion', 'schemaVersion is not supported.'));
+    }
+
+    if (!internals.isPlainObject(normalized.content)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$.content', 'content must be a plain object.'));
+      return issues;
+    }
+
+    if (!Array.isArray(normalized.content.misiones)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$.content.misiones', 'misiones must be an array.'));
+      return issues;
+    }
+
+    for (var i = 0; i < normalized.content.misiones.length; i += 1) {
+      var item = normalized.content.misiones[i];
+      if (!item || typeof item !== 'object') {
+        issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$.content.misiones[' + i + ']', 'each mission must be an object.'));
+        continue;
+      }
+      if (item.id == null || String(item.id).trim() === '') {
+        issues.push(createIssue(ERROR_CODES.INVALID_DRAFT, SEVERITY.ERROR, 'structural', '$.content.misiones[' + i + '].id', 'mission id is required.'));
+      }
+    }
+
+    return issues;
+  }
+
+  function collectEmbeddedMissionSpecIds(content) {
+    var ids = {};
+    var specs = content && Array.isArray(content.missionSpecs) ? content.missionSpecs : null;
+    var manifest = content && content.runtimeExecutionManifest;
+    var order = manifest && Array.isArray(manifest.missionOrder) ? manifest.missionOrder : null;
+
+    if (!specs || !order || specs.length !== order.length) return ids;
+
+    for (var i = 0; i < specs.length; i += 1) {
+      var spec = specs[i];
+      var specId = spec && spec.missionId != null ? String(spec.missionId).trim() : '';
+      var orderId = order[i] != null ? String(order[i]).trim() : '';
+      if (!specId || specId !== orderId) return {};
+      ids[specId] = true;
+    }
+
+    return ids;
+  }
+
+  function validateReferential(normalized) {
+    var issues = [];
+    var ids = collectMissionIds(normalized.content);
+    var embeddedMissionSpecIds = collectEmbeddedMissionSpecIds(normalized.content);
+    var seen = {};
+
+    for (var i = 0; i < ids.length; i += 1) {
+      var id = ids[i];
+      if (seen[id]) {
+        issues.push(createIssue(ERROR_CODES.DUPLICATE_ID, SEVERITY.ERROR, 'referential', '$.content.misiones[' + i + '].id', 'duplicate mission id: ' + id));
+      }
+      seen[id] = true;
+
+      if (!embeddedMissionSpecIds[id] && typeof REGISTRO_MISIONES !== 'undefined' && REGISTRO_MISIONES && typeof REGISTRO_MISIONES.obtener === 'function') {
+        var mission = REGISTRO_MISIONES.obtener(id);
+        if (!mission) {
+          issues.push(createIssue(ERROR_CODES.MISSING_REFERENCE, SEVERITY.ERROR, 'referential', '$.content.misiones[' + i + '].id', 'mission id is not registered: ' + id));
+        }
+      }
+    }
+
+    return issues;
+  }
+
+  function validateSemantic(normalized) {
+    var issues = [];
+    var content = normalized.content;
+
+    if (typeof content.nombre !== 'string' || content.nombre.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.WARNING, 'semantic', '$.content.nombre', 'Campaign name is empty.'));
+    }
+
+    if (typeof content.escenario !== 'string' || content.escenario.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.ERROR, 'semantic', '$.content.escenario', 'Campaign scenario is required.'));
+    }
+
+    if (Array.isArray(content.misiones) && content.misiones.length === 0) {
+      issues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.ERROR, 'semantic', '$.content.misiones', 'At least one mission is required.'));
+    }
+
+    if (typeof window.CRIOS_CAMPAIGN_VALIDATOR !== 'undefined' && window.CRIOS_CAMPAIGN_VALIDATOR && typeof window.CRIOS_CAMPAIGN_VALIDATOR.validarCampaignDraft === 'function') {
+      try {
+        var escenarios = [];
+        if (typeof REGISTRO_ESCENARIOS !== 'undefined' && REGISTRO_ESCENARIOS && typeof REGISTRO_ESCENARIOS.listar === 'function') {
+          escenarios = REGISTRO_ESCENARIOS.listar();
+        }
+        var legacyResult = window.CRIOS_CAMPAIGN_VALIDATOR.validarCampaignDraft(content, escenarios);
+        if (legacyResult && Array.isArray(legacyResult.errores)) {
+          for (var i = 0; i < legacyResult.errores.length; i += 1) {
+            issues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.WARNING, 'semantic', '$.content', String(legacyResult.errores[i])));
+          }
+        }
+      } catch (error) {
+        issues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.WARNING, 'semantic', '$.content', 'Legacy campaign validator raised an exception.', { message: String(error && error.message || error) }));
+      }
+    }
+
+    return issues;
+  }
+
+  function validateRuntimeCompatibility(normalized) {
+    var issues = [];
+    var content = normalized.content;
+
+    if (typeof content.nombre !== 'string' || content.nombre.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.RUNTIME_INCOMPATIBLE, SEVERITY.ERROR, 'runtimeCompatibility', '$.content.nombre', 'Runtime-compatible release requires a non-empty title source (nombre).'));
+    }
+
+    if (typeof content.escenario !== 'string' || content.escenario.trim() === '') {
+      issues.push(createIssue(ERROR_CODES.RUNTIME_INCOMPATIBLE, SEVERITY.ERROR, 'runtimeCompatibility', '$.content.escenario', 'Runtime-compatible release requires scenario.'));
+    }
+
+    if (!Array.isArray(content.misiones)) {
+      issues.push(createIssue(ERROR_CODES.RUNTIME_INCOMPATIBLE, SEVERITY.ERROR, 'runtimeCompatibility', '$.content.misiones', 'Runtime-compatible release requires missions array.'));
+      return issues;
+    }
+
+    for (var i = 0; i < content.misiones.length; i += 1) {
+      var mission = content.misiones[i];
+      if (!mission || typeof mission !== 'object' || mission.id == null || String(mission.id).trim() === '') {
+        issues.push(createIssue(ERROR_CODES.RUNTIME_INCOMPATIBLE, SEVERITY.ERROR, 'runtimeCompatibility', '$.content.misiones[' + i + '].id', 'Runtime-compatible release requires mission.id.'));
+      }
+    }
+
+    return issues;
+  }
+
+  function createLevel(issues) {
+    var safe = issues.slice();
+    var valid = safe.every(function(issue){ return issue.severity !== SEVERITY.ERROR; });
+    return internals.deepFreeze({ valid: valid, issues: safe });
+  }
+
+  function groupBySeverity(issues) {
+    var errors = [];
+    var warnings = [];
+    var info = [];
+    for (var i = 0; i < issues.length; i += 1) {
+      var issue = issues[i];
+      if (issue.severity === SEVERITY.ERROR) errors.push(issue);
+      else if (issue.severity === SEVERITY.WARNING) warnings.push(issue);
+      else info.push(issue);
+    }
+    return { errors: errors, warnings: warnings, info: info };
+  }
+
+  function validateDraft(draft, options) {
+    var normalized;
+    var preIssues = [];
+
+    try {
+      normalized = internals.normalizeDraft(draft, options || {});
+    } catch (error) {
+      preIssues.push(createIssue(
+        error && error.code ? error.code : ERROR_CODES.INVALID_DRAFT,
+        SEVERITY.ERROR,
+        'structural',
+        '$',
+        error && error.message ? error.message : 'Failed to normalize draft.'
+      ));
+    }
+
+    var structuralIssues = normalized ? validateStructural(normalized) : [];
+    var referentialIssues = normalized ? validateReferential(normalized) : [];
+    var semanticIssues = normalized ? validateSemantic(normalized) : [];
+    var runtimeIssues = normalized ? validateRuntimeCompatibility(normalized) : [];
+
+    var publishabilityIssues = [];
+    var allCandidateIssues = preIssues.concat(structuralIssues, referentialIssues, semanticIssues, runtimeIssues);
+    var hasErrors = allCandidateIssues.some(function(issue){ return issue.severity === SEVERITY.ERROR; });
+
+    if (!normalized || hasErrors) {
+      publishabilityIssues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.ERROR, 'publishability', '$', 'Draft is not publishable because validation has blocking errors.'));
+    }
+
+    if (normalized && (!normalized.campaignId || !normalized.draftRevision)) {
+      publishabilityIssues.push(createIssue(ERROR_CODES.VALIDATION_FAILED, SEVERITY.ERROR, 'publishability', '$', 'campaignId and draftRevision are required to publish.'));
+    }
+
+    var levelStructural = createLevel(preIssues.concat(structuralIssues));
+    var levelReferential = createLevel(referentialIssues);
+    var levelSemantic = createLevel(semanticIssues);
+    var levelRuntime = createLevel(runtimeIssues);
+    var levelPublishability = createLevel(publishabilityIssues);
+
+    var allIssues = preIssues
+      .concat(structuralIssues)
+      .concat(referentialIssues)
+      .concat(semanticIssues)
+      .concat(runtimeIssues)
+      .concat(publishabilityIssues);
+
+    var grouped = groupBySeverity(allIssues);
+    var valid = grouped.errors.length === 0;
+
+    return internals.deepFreeze({
+      valid: valid,
+      issues: allIssues,
+      errors: grouped.errors,
+      warnings: grouped.warnings,
+      info: grouped.info,
+      levels: {
+        structural: levelStructural,
+        referential: levelReferential,
+        semantic: levelSemantic,
+        runtimeCompatibility: levelRuntime,
+        publishability: levelPublishability
+      },
+      normalized: normalized || null
+    });
+  }
+
+  function buildPublicationCandidate(draft, options) {
+    var validation = validateDraft(draft, options || {});
+    if (!validation.valid || !validation.normalized) {
+      return internals.deepFreeze({
+        ok: false,
+        candidate: null,
+        validation: validation,
+        error: {
+          code: ERROR_CODES.VALIDATION_FAILED,
+          message: 'Draft is not publishable.',
+          metadata: null
+        }
+      });
+    }
+
+    var candidate = internals.createPublicationCandidateModel({
+      campaignId: validation.normalized.campaignId,
+      draftRevision: validation.normalized.draftRevision,
+      schemaVersion: validation.normalized.schemaVersion,
+      content: validation.normalized.content
+    });
+
+    return internals.deepFreeze({
+      ok: true,
+      candidate: candidate,
+      validation: validation,
+      error: null
+    });
+  }
+
+  internals.validateDraft = validateDraft;
+  internals.buildPublicationCandidate = buildPublicationCandidate;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-canonicalizer.js ---- */
+/* CRIOS Publication Core — canonical content */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals || typeof internals.buildPublicationCandidate !== 'function') {
+    throw new Error('CRIOS Publication Core: validator must be loaded before canonicalizer.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+
+  function sortObjectRecursively(value, seen, path) {
+    var type = typeof value;
+
+    if (value === null) return null;
+    if (type === 'string' || type === 'boolean') return value;
+    if (type === 'number') {
+      if (!Number.isFinite(value)) {
+        throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Non-finite number at ' + path + '.');
+      }
+      return value;
+    }
+
+    if (type === 'undefined' || type === 'function' || type === 'symbol' || type === 'bigint') {
+      throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Unsupported value at ' + path + '.');
+    }
+
+    if (value && (typeof value.then === 'function' || typeof value.nodeType === 'number')) {
+      throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Unsupported object type at ' + path + '.');
+    }
+
+    if (seen.has(value)) {
+      throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Circular reference at ' + path + '.');
+    }
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      var outArray = new Array(value.length);
+      for (var i = 0; i < value.length; i += 1) {
+        outArray[i] = sortObjectRecursively(value[i], seen, path + '[' + i + ']');
+      }
+      seen.delete(value);
+      return outArray;
+    }
+
+    if (!internals.isPlainObject(value)) {
+      throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Only plain objects are allowed at ' + path + '.');
+    }
+
+    var out = {};
+    var keys = Object.keys(value).sort();
+    for (var j = 0; j < keys.length; j += 1) {
+      var key = keys[j];
+      var child = value[key];
+      if (typeof child === 'undefined') {
+        throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Undefined value at ' + path + '.' + key + '.');
+      }
+      out[key] = sortObjectRecursively(child, seen, path + '.' + key);
+    }
+
+    seen.delete(value);
+    return out;
+  }
+
+  function buildCanonicalContent(candidate) {
+    if (!candidate || typeof candidate !== 'object') {
+      throw internals.createCoreError(ERROR_CODES.CANONICALIZATION_FAILED, 'Candidate is required.');
+    }
+
+    var source = {
+      schemaVersion: candidate.schemaVersion,
+      content: candidate.content
+    };
+
+    var sorted = sortObjectRecursively(source, new Set(), '$');
+
+    try {
+      return JSON.stringify(sorted);
+    } catch (error) {
+      throw internals.createCoreError(ERROR_CODES.SERIALIZATION_FAILED, 'Failed to serialize canonical content.', { message: String(error && error.message || error) });
+    }
+  }
+
+  internals.buildCanonicalContent = buildCanonicalContent;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-hash.js ---- */
+/* CRIOS Publication Core — SHA-256 hash */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals || typeof internals.buildCanonicalContent !== 'function') {
+    throw new Error('CRIOS Publication Core: canonicalizer must be loaded before hash module.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+  var SHA256_INITIAL = Object.freeze([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  ]);
+  var SHA256_K = Object.freeze([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]);
+
+  function rotateRight(value, count) {
+    return (value >>> count) | (value << (32 - count));
+  }
+
+  function fallbackDigest(data) {
+    var bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    var messageLength = bytes.length;
+    var bitLength = messageLength * 8;
+    var paddingLength = (64 - ((messageLength + 1 + 8) % 64)) % 64;
+    var message = new Uint8Array(messageLength + 1 + paddingLength + 8);
+    message.set(bytes, 0);
+    message[messageLength] = 0x80;
+
+    var highBits = Math.floor(bitLength / 0x100000000);
+    var lowBits = bitLength >>> 0;
+    var lengthOffset = message.length - 8;
+    message[lengthOffset] = (highBits >>> 24) & 0xff;
+    message[lengthOffset + 1] = (highBits >>> 16) & 0xff;
+    message[lengthOffset + 2] = (highBits >>> 8) & 0xff;
+    message[lengthOffset + 3] = highBits & 0xff;
+    message[lengthOffset + 4] = (lowBits >>> 24) & 0xff;
+    message[lengthOffset + 5] = (lowBits >>> 16) & 0xff;
+    message[lengthOffset + 6] = (lowBits >>> 8) & 0xff;
+    message[lengthOffset + 7] = lowBits & 0xff;
+
+    var hash = SHA256_INITIAL.slice();
+    var words = new Uint32Array(64);
+
+    for (var offset = 0; offset < message.length; offset += 64) {
+      var i;
+      for (i = 0; i < 16; i += 1) {
+        var wordOffset = offset + (i * 4);
+        words[i] = ((message[wordOffset] << 24) | (message[wordOffset + 1] << 16) | (message[wordOffset + 2] << 8) | message[wordOffset + 3]) >>> 0;
+      }
+      for (i = 16; i < 64; i += 1) {
+        var x = words[i - 15];
+        var y = words[i - 2];
+        var sigma0 = (rotateRight(x, 7) ^ rotateRight(x, 18) ^ (x >>> 3)) >>> 0;
+        var sigma1 = (rotateRight(y, 17) ^ rotateRight(y, 19) ^ (y >>> 10)) >>> 0;
+        words[i] = (words[i - 16] + sigma0 + words[i - 7] + sigma1) >>> 0;
+      }
+
+      var a = hash[0], b = hash[1], c = hash[2], d = hash[3];
+      var e = hash[4], f = hash[5], g = hash[6], h = hash[7];
+      for (i = 0; i < 64; i += 1) {
+        var bigSigma1 = (rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25)) >>> 0;
+        var choice = ((e & f) ^ ((~e) & g)) >>> 0;
+        var temp1 = (h + bigSigma1 + choice + SHA256_K[i] + words[i]) >>> 0;
+        var bigSigma0 = (rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22)) >>> 0;
+        var majority = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        var temp2 = (bigSigma0 + majority) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0; d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      hash[0] = (hash[0] + a) >>> 0;
+      hash[1] = (hash[1] + b) >>> 0;
+      hash[2] = (hash[2] + c) >>> 0;
+      hash[3] = (hash[3] + d) >>> 0;
+      hash[4] = (hash[4] + e) >>> 0;
+      hash[5] = (hash[5] + f) >>> 0;
+      hash[6] = (hash[6] + g) >>> 0;
+      hash[7] = (hash[7] + h) >>> 0;
+    }
+
+    var output = new Uint8Array(32);
+    for (var j = 0; j < hash.length; j += 1) {
+      var value = hash[j];
+      var outOffset = j * 4;
+      output[outOffset] = (value >>> 24) & 0xff;
+      output[outOffset + 1] = (value >>> 16) & 0xff;
+      output[outOffset + 2] = (value >>> 8) & 0xff;
+      output[outOffset + 3] = value & 0xff;
+    }
+    return output;
+  }
+
+  function defaultDigest(data) {
+    if (window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === 'function') {
+      return window.crypto.subtle.digest('SHA-256', data);
+    }
+    return fallbackDigest(data);
+  }
+
+  function toHex(buffer) {
+    var bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    var hex = '';
+    for (var i = 0; i < bytes.length; i += 1) {
+      var h = bytes[i].toString(16);
+      hex += h.length === 1 ? '0' + h : h;
+    }
+    return hex;
+  }
+
+  async function calculateContentHash(canonicalContent, options) {
+    if (typeof canonicalContent !== 'string') {
+      throw internals.createCoreError(ERROR_CODES.HASH_FAILED, 'canonicalContent must be a string.');
+    }
+
+    var digest = options && typeof options.digest === 'function' ? options.digest : defaultDigest;
+    var encoder = new TextEncoder();
+    var payload = encoder.encode(canonicalContent);
+
+    var result;
+    try {
+      result = await digest(payload);
+    } catch (error) {
+      throw internals.createCoreError(ERROR_CODES.HASH_FAILED, 'Failed to compute SHA-256 digest.', { message: String(error && error.message || error) });
+    }
+
+    var hex = toHex(result).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hex)) {
+      throw internals.createCoreError(ERROR_CODES.HASH_FAILED, 'Invalid SHA-256 digest output format.');
+    }
+
+    return hex;
+  }
+
+  internals.calculateContentHash = calculateContentHash;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-memory-store.js ---- */
+/* CRIOS Publication Core — in-memory store */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals || typeof internals.calculateContentHash !== 'function') {
+    throw new Error('CRIOS Publication Core: hash module must be loaded before memory store.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+
+  function assertPublicationShape(publication) {
+    if (!internals.isPublishedCampaign(publication)) {
+      throw internals.createCoreError(ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED, 'Invalid publication object.');
+    }
+  }
+
+  function assertRecordShape(record) {
+    if (!record || typeof record !== 'object') {
+      throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Record must be an object.');
+    }
+
+    var required = ['publicationId', 'campaignId', 'version', 'schemaVersion', 'contentHash', 'sourceDraftRevision', 'createdAt', 'status'];
+    for (var i = 0; i < required.length; i += 1) {
+      var key = required[i];
+      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+        throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Record is missing required field: ' + key + '.');
+      }
+    }
+
+    if (typeof record.publicationId !== 'string' || record.publicationId.trim() === '') {
+      throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Record publicationId is invalid.');
+    }
+    if (typeof record.campaignId !== 'string' || record.campaignId.trim() === '') {
+      throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Record campaignId is invalid.');
+    }
+    if (!Number.isInteger(record.version) || record.version <= 0) {
+      throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Record version must be a positive integer.');
+    }
+  }
+
+  function createInMemoryPublicationStore() {
+    var publicationMap = new Map();
+    var recordMap = new Map();
+    var versionsByCampaign = new Map();
+
+    function getNextVersion(campaignId) {
+      var key = String(campaignId || '').trim();
+      if (key === '') {
+        throw internals.createCoreError(ERROR_CODES.CAMPAIGN_ID_MISSING, 'campaignId is required for getNextVersion.');
+      }
+      var used = versionsByCampaign.get(key);
+      if (!used || used.size === 0) return 1;
+      var max = 0;
+      used.forEach(function(version){ if (version > max) max = version; });
+      return max + 1;
+    }
+
+    function commit(publication, record) {
+      assertPublicationShape(publication);
+      assertRecordShape(record);
+
+      var publicationId = String(publication.publicationId).trim();
+      var campaignId = String(publication.campaignId).trim();
+      var version = Number(publication.version);
+
+      if (publicationId !== String(record.publicationId).trim()) {
+        throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Publication and record publicationId mismatch.');
+      }
+      if (campaignId !== String(record.campaignId).trim()) {
+        throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Publication and record campaignId mismatch.');
+      }
+      if (version !== Number(record.version)) {
+        throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Publication and record version mismatch.');
+      }
+      if (String(publication.contentHash).trim() !== String(record.contentHash).trim()) {
+        throw internals.createCoreError(ERROR_CODES.RECORD_PERSISTENCE_FAILED, 'Publication and record contentHash mismatch.');
+      }
+
+      if (publicationMap.has(publicationId) || recordMap.has(publicationId)) {
+        throw internals.createCoreError(ERROR_CODES.DUPLICATE_ID, 'publicationId already exists: ' + publicationId + '.');
+      }
+
+      var usedVersions = versionsByCampaign.get(campaignId);
+      if (!usedVersions) {
+        usedVersions = new Set();
+      }
+      if (usedVersions.has(version)) {
+        throw internals.createCoreError(ERROR_CODES.DUPLICATE_ID, 'version already exists for campaignId: ' + campaignId + ' v' + version + '.');
+      }
+
+      var storedPublication = internals.deepFreeze(internals.deepClone(publication));
+      var storedRecord = internals.deepFreeze(internals.deepClone(record));
+
+      publicationMap.set(publicationId, storedPublication);
+      recordMap.set(publicationId, storedRecord);
+      usedVersions.add(version);
+      versionsByCampaign.set(campaignId, usedVersions);
+
+      return internals.deepFreeze({
+        publication: internals.deepClone(storedPublication),
+        record: internals.deepClone(storedRecord)
+      });
+    }
+
+    function getPublication(publicationId) {
+      var key = String(publicationId || '').trim();
+      if (!publicationMap.has(key)) return null;
+      return internals.deepFreeze(internals.deepClone(publicationMap.get(key)));
+    }
+
+    function getRecord(publicationId) {
+      var key = String(publicationId || '').trim();
+      if (!recordMap.has(key)) return null;
+      return internals.deepFreeze(internals.deepClone(recordMap.get(key)));
+    }
+
+    function listPublications(campaignId) {
+      var key = String(campaignId || '').trim();
+      var list = [];
+      publicationMap.forEach(function(publication){
+        if (publication.campaignId === key) list.push(internals.deepClone(publication));
+      });
+      list.sort(function(a, b){ return a.version - b.version; });
+      return internals.deepFreeze(list);
+    }
+
+    function listRecords(campaignId) {
+      var key = String(campaignId || '').trim();
+      var list = [];
+      recordMap.forEach(function(record){
+        if (record.campaignId === key) list.push(internals.deepClone(record));
+      });
+      list.sort(function(a, b){ return a.version - b.version; });
+      return internals.deepFreeze(list);
+    }
+
+    function snapshot() {
+      var publications = [];
+      var records = [];
+      var versions = {};
+
+      publicationMap.forEach(function(value){ publications.push(internals.deepClone(value)); });
+      recordMap.forEach(function(value){ records.push(internals.deepClone(value)); });
+      versionsByCampaign.forEach(function(set, campaignId){
+        versions[campaignId] = Array.from(set.values()).sort(function(a, b){ return a - b; });
+      });
+
+      publications.sort(function(a, b){
+        if (a.campaignId === b.campaignId) return a.version - b.version;
+        return a.campaignId < b.campaignId ? -1 : 1;
+      });
+
+      records.sort(function(a, b){
+        if (a.campaignId === b.campaignId) return a.version - b.version;
+        return a.campaignId < b.campaignId ? -1 : 1;
+      });
+
+      return internals.deepFreeze({
+        publications: publications,
+        records: records,
+        versionsByCampaign: versions
+      });
+    }
+
+    return Object.freeze({
+      commit: commit,
+      getPublication: getPublication,
+      getRecord: getRecord,
+      listPublications: listPublications,
+      listRecords: listRecords,
+      getNextVersion: getNextVersion,
+      snapshot: snapshot
+    });
+  }
+
+  internals.createInMemoryPublicationStore = createInMemoryPublicationStore;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-service.js ---- */
+/* CRIOS Publication Core — publication service */
+(function(){
+  'use strict';
+
+  var core = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = core.__internals;
+  if (!internals || typeof internals.createInMemoryPublicationStore !== 'function') {
+    throw new Error('CRIOS Publication Core: memory store must be loaded before service.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+  var RECORD_STATUS = internals.constants.recordStatus;
+
+  function defaultClock() {
+    return new Date().toISOString();
+  }
+
+  function defaultPublicationIdFactory() {
+    if (!window.crypto || typeof window.crypto.randomUUID !== 'function') {
+      throw internals.createCoreError(ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED, 'crypto.randomUUID is required for publicationIdFactory.');
+    }
+    return window.crypto.randomUUID();
+  }
+
+  function defaultReadDraftRevision(draft) {
+    if (!draft || typeof draft !== 'object') return '';
+    if (draft.draftRevision != null && String(draft.draftRevision).trim() !== '') {
+      return String(draft.draftRevision).trim();
+    }
+    if (draft.version != null && String(draft.version).trim() !== '') {
+      return String(draft.version).trim();
+    }
+    return '';
+  }
+
+  function createErrorPayload(code, message, metadata) {
+    return internals.deepFreeze({
+      code: code,
+      message: String(message || code),
+      metadata: metadata || null
+    });
+  }
+
+  function createFailureResult(code, message, validation, metadata) {
+    return internals.createPublicationResultModel({
+      success: false,
+      publication: null,
+      record: null,
+      validation: validation || null,
+      error: createErrorPayload(code, message, metadata || null)
+    });
+  }
+
+  function createPublicationService(options) {
+    var serviceOptions = options && typeof options === 'object' ? options : {};
+
+    var store = serviceOptions.store && typeof serviceOptions.store.commit === 'function'
+      ? serviceOptions.store
+      : internals.createInMemoryPublicationStore();
+
+    var clock = typeof serviceOptions.clock === 'function' ? serviceOptions.clock : defaultClock;
+    var publicationIdFactory = typeof serviceOptions.publicationIdFactory === 'function'
+      ? serviceOptions.publicationIdFactory
+      : defaultPublicationIdFactory;
+    var digest = typeof serviceOptions.digest === 'function' ? serviceOptions.digest : null;
+    var schemaVersion = typeof serviceOptions.schemaVersion === 'string' && serviceOptions.schemaVersion.trim()
+      ? serviceOptions.schemaVersion.trim()
+      : '2.0';
+    var readDraftRevision = typeof serviceOptions.readDraftRevision === 'function'
+      ? serviceOptions.readDraftRevision
+      : defaultReadDraftRevision;
+
+    async function publishCampaign(draft, callOptions) {
+      var opts = callOptions && typeof callOptions === 'object' ? callOptions : {};
+      var expectedDraftRevision = opts.expectedDraftRevision != null ? String(opts.expectedDraftRevision).trim() : '';
+
+      var initialRevision = String(readDraftRevision(draft) || '').trim();
+      if (expectedDraftRevision && initialRevision !== expectedDraftRevision) {
+        return createFailureResult(
+          ERROR_CODES.DRAFT_REVISION_CONFLICT,
+          'Initial draftRevision does not match expectedDraftRevision.',
+          null,
+          { expectedDraftRevision: expectedDraftRevision, observedDraftRevision: initialRevision, phase: 'initial' }
+        );
+      }
+
+      var candidateResult;
+      try {
+        candidateResult = internals.buildPublicationCandidate(draft, {
+          campaignId: opts.campaignId,
+          draftRevision: opts.draftRevision,
+          schemaVersion: schemaVersion
+        });
+      } catch (error) {
+        return createFailureResult(
+          ERROR_CODES.VALIDATION_FAILED,
+          'Failed to build publication candidate.',
+          null,
+          { message: String(error && error.message || error) }
+        );
+      }
+
+      if (!candidateResult.ok || !candidateResult.candidate) {
+        return createFailureResult(
+          ERROR_CODES.VALIDATION_FAILED,
+          'Draft validation failed.',
+          candidateResult.validation,
+          candidateResult.error || null
+        );
+      }
+
+      var candidate = candidateResult.candidate;
+
+      var canonicalContent;
+      try {
+        canonicalContent = internals.buildCanonicalContent(candidate);
+      } catch (errorCanonical) {
+        var codeCanonical = errorCanonical && errorCanonical.code ? errorCanonical.code : ERROR_CODES.CANONICALIZATION_FAILED;
+        return createFailureResult(codeCanonical, errorCanonical && errorCanonical.message || 'Failed to build canonical content.', candidateResult.validation, null);
+      }
+
+      var contentHash;
+      try {
+        contentHash = await internals.calculateContentHash(canonicalContent, { digest: digest || undefined });
+      } catch (errorHash) {
+        var codeHash = errorHash && errorHash.code ? errorHash.code : ERROR_CODES.HASH_FAILED;
+        return createFailureResult(codeHash, errorHash && errorHash.message || 'Failed to calculate content hash.', candidateResult.validation, null);
+      }
+
+      var lateRevision = String(readDraftRevision(draft) || '').trim();
+      if (expectedDraftRevision && lateRevision !== expectedDraftRevision) {
+        return createFailureResult(
+          ERROR_CODES.DRAFT_REVISION_CONFLICT,
+          'Draft revision changed after canonicalization/hash and before commit.',
+          candidateResult.validation,
+          { expectedDraftRevision: expectedDraftRevision, observedDraftRevision: lateRevision, phase: 'pre-commit' }
+        );
+      }
+
+      var version;
+      try {
+        version = store.getNextVersion(candidate.campaignId);
+      } catch (errorVersion) {
+        return createFailureResult(
+          ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED,
+          errorVersion && errorVersion.message || 'Failed to allocate next version.',
+          candidateResult.validation,
+          null
+        );
+      }
+
+      var publicationId;
+      try {
+        publicationId = String(publicationIdFactory()).trim();
+      } catch (errorIdFactory) {
+        return createFailureResult(
+          ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED,
+          errorIdFactory && errorIdFactory.message || 'Failed to create publicationId.',
+          candidateResult.validation,
+          null
+        );
+      }
+
+      if (publicationId === '') {
+        return createFailureResult(
+          ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED,
+          'publicationIdFactory returned an empty id.',
+          candidateResult.validation,
+          null
+        );
+      }
+
+      var publication = internals.createPublishedCampaignModel({
+        campaignId: candidate.campaignId,
+        publicationId: publicationId,
+        version: version,
+        schemaVersion: candidate.schemaVersion,
+        contentHash: contentHash,
+        content: candidate.content
+      });
+
+      var record = internals.createPublicationRecordModel({
+        publicationId: publicationId,
+        campaignId: candidate.campaignId,
+        version: version,
+        schemaVersion: candidate.schemaVersion,
+        contentHash: contentHash,
+        sourceDraftRevision: candidate.draftRevision,
+        createdAt: clock(),
+        status: RECORD_STATUS.PUBLISHED
+      });
+
+      try {
+        store.commit(publication, record);
+      } catch (errorCommit) {
+        var codeCommit = errorCommit && errorCommit.code
+          ? errorCommit.code
+          : ERROR_CODES.PUBLICATION_PERSISTENCE_FAILED;
+        return createFailureResult(
+          codeCommit,
+          errorCommit && errorCommit.message || 'Atomic commit failed.',
+          candidateResult.validation,
+          null
+        );
+      }
+
+      return internals.createPublicationResultModel({
+        success: true,
+        publication: publication,
+        record: record,
+        validation: candidateResult.validation,
+        error: null
+      });
+    }
+
+    function getPublication(publicationId) {
+      return store.getPublication(publicationId);
+    }
+
+    function getRecord(publicationId) {
+      return store.getRecord(publicationId);
+    }
+
+    function listPublications(campaignId) {
+      return store.listPublications(campaignId);
+    }
+
+    function listRecords(campaignId) {
+      return store.listRecords(campaignId);
+    }
+
+    function snapshot() {
+      return store.snapshot();
+    }
+
+    return Object.freeze({
+      publishCampaign: publishCampaign,
+      getPublication: getPublication,
+      getRecord: getRecord,
+      listPublications: listPublications,
+      listRecords: listRecords,
+      snapshot: snapshot
+    });
+  }
+
+  internals.createPublicationService = createPublicationService;
+  window.CRIOS_PUBLICATION_CORE = core;
+})();
+
+;
+/* ---- js/publication/publication-api.js ---- */
+/* CRIOS Publication Core — public API */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_CORE || {};
+  var internals = root.__internals;
+  if (!internals || typeof internals.createPublicationService !== 'function') {
+    throw new Error('CRIOS Publication Core: service must be loaded before API.');
+  }
+
+  function createValidationIssue(input) {
+    return internals.createValidationIssueModel(input || {});
+  }
+
+  var api = {
+    version: '1.0.0',
+    constants: internals.constants,
+    createValidationIssue: createValidationIssue,
+    normalizeDraft: internals.normalizeDraft,
+    validateDraft: internals.validateDraft,
+    buildPublicationCandidate: internals.buildPublicationCandidate,
+    buildCanonicalContent: internals.buildCanonicalContent,
+    calculateContentHash: internals.calculateContentHash,
+    createInMemoryPublicationStore: internals.createInMemoryPublicationStore,
+    createPublicationService: internals.createPublicationService,
+    isPublishedCampaign: internals.isPublishedCampaign,
+    isPublicationResult: internals.isPublicationResult
+  };
+
+  window.CRIOS_PUBLICATION_CORE = Object.freeze(api);
+})();
+
+;
+/* ---- js/publication/remote/remote-publication-contract.js ---- */
+/* CRIOS Publication Remote - pure wire contract */
+(function(){
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var PROTOCOL_VERSION = '1.0';
+  var OPERATIONS = Object.freeze({
+    PUBLISH: 'publishPublication',
+    GET: 'getPublication'
+  });
+  var ERROR_CODES = Object.freeze({
+    INVALID_REQUEST: 'INVALID_REQUEST',
+    UNSUPPORTED_PROTOCOL: 'UNSUPPORTED_PROTOCOL',
+    UNSUPPORTED_OPERATION: 'UNSUPPORTED_OPERATION',
+    CONTENT_TOO_LARGE: 'CONTENT_TOO_LARGE',
+    WRITE_UNAUTHORIZED: 'WRITE_UNAUTHORIZED',
+    WRITE_CONFLICT: 'WRITE_CONFLICT',
+    WRITE_RATE_LIMITED: 'WRITE_RATE_LIMITED',
+    WRITE_CAPACITY_REACHED: 'WRITE_CAPACITY_REACHED',
+    PUBLICATION_UNAVAILABLE: 'PUBLICATION_UNAVAILABLE',
+    SERVER_VALIDATION_FAILED: 'SERVER_VALIDATION_FAILED',
+    SERVER_HASH_MISMATCH: 'SERVER_HASH_MISMATCH',
+    SERVER_ERROR: 'SERVER_ERROR',
+    REMOTE_RESPONSE_INVALID: 'REMOTE_RESPONSE_INVALID',
+    REMOTE_IDENTITY_MISMATCH: 'REMOTE_IDENTITY_MISMATCH'
+  });
+  var LIMITS = Object.freeze({
+    MAX_CAMPAIGN_ID_LENGTH: 160,
+    MAX_PUBLICATION_ID_LENGTH: 200,
+    MAX_REQUEST_ID_LENGTH: 160,
+    MAX_DRAFT_REVISION_LENGTH: 200,
+    MAX_SCHEMA_VERSION_LENGTH: 40,
+    MAX_CONTENT_BYTES: 524288
+  });
+  var CONSTANTS = Object.freeze({
+    protocolVersion: PROTOCOL_VERSION,
+    operations: OPERATIONS,
+    errorCodes: ERROR_CODES,
+    limits: LIMITS
+  });
+
+  var REQUEST_KEYS = ['protocolVersion', 'operation', 'requestId', 'payload'];
+  var RESPONSE_KEYS = ['protocolVersion', 'operation', 'requestId', 'success', 'data', 'error'];
+  var ERROR_KEYS = ['code', 'message', 'retryable'];
+  var PUBLISH_REQUEST_KEYS = ['campaignId', 'draftRevision', 'schemaVersion', 'contentHash', 'content'];
+  var GET_REQUEST_KEYS = ['campaignId', 'publicationId'];
+  var PUBLICATION_KEYS = ['campaignId', 'publicationId', 'version', 'schemaVersion', 'contentHash', 'content'];
+  var PUBLICATION_RECORD_KEYS = ['publicationId', 'campaignId', 'version', 'schemaVersion', 'contentHash', 'sourceDraftRevision', 'createdAt', 'status'];
+  var ACTIVE_REFERENCE_KEYS = ['campaignId', 'publicationId', 'version', 'contentHash', 'activatedAt'];
+  var PUBLISH_DATA_KEYS = ['publication', 'record'];
+  var GET_DATA_KEYS = ['publication', 'activeReference'];
+  var ISSUE_KEYS = ['code', 'message', 'path'];
+  var PARSED_RESPONSE_KEYS = ['accepted', 'response', 'error'];
+  var DANGEROUS_KEYS = Object.freeze({ '__proto__': true, prototype: true, constructor: true });
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  }
+
+  function exactKeys(value, expected) {
+    if (!isPlainObject(value)) return false;
+    var actual = Object.keys(value).sort();
+    var sorted = expected.slice().sort();
+    return actual.length === sorted.length && actual.every(function(key, index){ return key === sorted[index]; });
+  }
+
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function(key){ deepFreeze(value[key]); });
+    return Object.freeze(value);
+  }
+
+  function cloneStrict(value, seen, path) {
+    var type = typeof value;
+    if (value === null || type === 'string' || type === 'boolean') return value;
+    if (type === 'number') {
+      if (!Number.isFinite(value)) throw new Error('Non-finite number at ' + path + '.');
+      return value;
+    }
+    if (type !== 'object') throw new Error('Non-serializable value at ' + path + '.');
+    if (seen.indexOf(value) >= 0) throw new Error('Circular value at ' + path + '.');
+    if (!Array.isArray(value) && !isPlainObject(value)) throw new Error('Only plain objects and arrays are supported at ' + path + '.');
+
+    seen.push(value);
+    var output;
+    if (Array.isArray(value)) {
+      output = new Array(value.length);
+      for (var index = 0; index < value.length; index += 1) {
+        if (!Object.prototype.hasOwnProperty.call(value, index)) throw new Error('Sparse arrays are not supported at ' + path + '.');
+        output[index] = cloneStrict(value[index], seen, path + '[' + index + ']');
+      }
+      var extraKeys = Object.keys(value).filter(function(key){ return !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length; });
+      if (extraKeys.length) throw new Error('Array properties are not supported at ' + path + '.');
+    } else {
+      output = {};
+      Object.keys(value).forEach(function(key){
+        if (DANGEROUS_KEYS[key]) throw new Error('Dangerous key at ' + path + '.' + key + '.');
+        var descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || typeof descriptor.get === 'function' || typeof descriptor.set === 'function') {
+          throw new Error('Accessor property at ' + path + '.' + key + '.');
+        }
+        output[key] = cloneStrict(descriptor.value, seen, path + '.' + key);
+      });
+    }
+    seen.pop();
+    return output;
+  }
+
+  function frozenCopy(value) {
+    return deepFreeze(cloneStrict(value, [], '$'));
+  }
+
+  function createIssue(code, message, path) {
+    return deepFreeze({
+      code: String(code || ERROR_CODES.INVALID_REQUEST),
+      message: String(message || code || 'Contract validation failed.'),
+      path: String(path || '$')
+    });
+  }
+
+  function validation(issues) {
+    var copy = issues.slice();
+    return deepFreeze({ valid: copy.length === 0, issues: copy });
+  }
+
+  function normalizedString(value, maxLength) {
+    if (typeof value !== 'string') return null;
+    var normalized = value.trim();
+    if (!normalized || normalized.length > maxLength) return null;
+    if (/[\u0000-\u001F\u007F]/.test(normalized)) return null;
+    return normalized;
+  }
+
+  function normalizedCampaignId(value) { return normalizedString(value, LIMITS.MAX_CAMPAIGN_ID_LENGTH); }
+  function normalizedPublicationId(value) { return normalizedString(value, LIMITS.MAX_PUBLICATION_ID_LENGTH); }
+  function normalizedRequestId(value) { return normalizedString(value, LIMITS.MAX_REQUEST_ID_LENGTH); }
+  function normalizedDraftRevision(value) { return normalizedString(value, LIMITS.MAX_DRAFT_REVISION_LENGTH); }
+  function normalizedSchemaVersion(value) { return normalizedString(value, LIMITS.MAX_SCHEMA_VERSION_LENGTH); }
+  function validContentHash(value) { return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value); }
+  function validPositiveVersion(value) { return Number.isSafeInteger(value) && value > 0; }
+  function validIsoUtc(value) {
+    if (typeof value !== 'string' || !value) return false;
+    var timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value;
+  }
+  function operationKnown(value) {
+    return value === OPERATIONS.PUBLISH || value === OPERATIONS.GET;
+  }
+
+  function errorCodeKnown(value) {
+    return Object.keys(ERROR_CODES).some(function(key){ return ERROR_CODES[key] === value; });
+  }
+
+  function utf8ByteLength(text) {
+    var value = String(text);
+    var bytes = 0;
+    for (var index = 0; index < value.length; index += 1) {
+      var code = value.charCodeAt(index);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xD800 && code <= 0xDBFF && index + 1 < value.length) {
+        var next = value.charCodeAt(index + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          index += 1;
+        } else bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function measureJsonBytes(value) {
+    var copy = cloneStrict(value, [], '$');
+    var serialized = JSON.stringify(copy);
+    if (typeof serialized !== 'string') throw new Error('Value cannot be serialized as JSON.');
+    return utf8ByteLength(serialized);
+  }
+
+  function inspectContent(value, issues, path) {
+    try {
+      var copy = cloneStrict(value, [], path);
+      if (!isPlainObject(copy)) {
+        issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'content must be a plain object.', path));
+        return;
+      }
+      var bytes = measureJsonBytes(copy);
+      if (bytes > LIMITS.MAX_CONTENT_BYTES) {
+        issues.push(createIssue(ERROR_CODES.CONTENT_TOO_LARGE, 'content exceeds the remote publication size limit.', path));
+      }
+    } catch (error) {
+      issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, String(error && error.message || error), path));
+    }
+  }
+
+  function validatePublishPayload(payload, issues) {
+    if (!exactKeys(payload, PUBLISH_REQUEST_KEYS)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'publishPublication payload shape is invalid.', '$.payload'));
+      return;
+    }
+    if (normalizedCampaignId(payload.campaignId) !== payload.campaignId) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'campaignId is invalid or not normalized.', '$.payload.campaignId'));
+    if (normalizedDraftRevision(payload.draftRevision) !== payload.draftRevision) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'draftRevision is invalid or not normalized.', '$.payload.draftRevision'));
+    if (normalizedSchemaVersion(payload.schemaVersion) !== payload.schemaVersion) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'schemaVersion is invalid or not normalized.', '$.payload.schemaVersion'));
+    if (!validContentHash(payload.contentHash)) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'contentHash must be 64 lowercase hexadecimal characters.', '$.payload.contentHash'));
+    inspectContent(payload.content, issues, '$.payload.content');
+  }
+
+  function validateGetPayload(payload, issues) {
+    if (!exactKeys(payload, GET_REQUEST_KEYS)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'getPublication payload shape is invalid.', '$.payload'));
+      return;
+    }
+    if (normalizedCampaignId(payload.campaignId) !== payload.campaignId) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'campaignId is invalid or not normalized.', '$.payload.campaignId'));
+    if (normalizedPublicationId(payload.publicationId) !== payload.publicationId) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'publicationId is invalid or not normalized.', '$.payload.publicationId'));
+  }
+
+  function validateRequest(value) {
+    var issues = [];
+    if (!exactKeys(value, REQUEST_KEYS)) {
+      return validation([createIssue(ERROR_CODES.INVALID_REQUEST, 'Remote request envelope shape is invalid.', '$')]);
+    }
+    if (value.protocolVersion !== PROTOCOL_VERSION) issues.push(createIssue(ERROR_CODES.UNSUPPORTED_PROTOCOL, 'Remote protocolVersion is unsupported.', '$.protocolVersion'));
+    if (!operationKnown(value.operation)) issues.push(createIssue(ERROR_CODES.UNSUPPORTED_OPERATION, 'Remote operation is unsupported.', '$.operation'));
+    if (normalizedRequestId(value.requestId) !== value.requestId) issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'requestId is invalid or not normalized.', '$.requestId'));
+    if (!isPlainObject(value.payload)) {
+      issues.push(createIssue(ERROR_CODES.INVALID_REQUEST, 'payload must be a plain object.', '$.payload'));
+      return validation(issues);
+    }
+    if (value.operation === OPERATIONS.PUBLISH) validatePublishPayload(value.payload, issues);
+    else if (value.operation === OPERATIONS.GET) validateGetPayload(value.payload, issues);
+    return validation(issues);
+  }
+
+  function invalidBuilderInput(validationResult) {
+    var first = validationResult.issues[0] || createIssue(ERROR_CODES.INVALID_REQUEST, 'Remote request is invalid.', '$');
+    var error = new Error(first.message);
+    error.code = first.code;
+    error.path = first.path;
+    return error;
+  }
+
+  function buildRequest(operation, requestId, payload) {
+    var request = {
+      protocolVersion: PROTOCOL_VERSION,
+      operation: operation,
+      requestId: String(requestId == null ? '' : requestId).trim(),
+      payload: payload
+    };
+    var result = validateRequest(request);
+    if (!result.valid) throw invalidBuilderInput(result);
+    return frozenCopy(request);
+  }
+
+  function createPublishRequest(input, requestId) {
+    var source = isPlainObject(input) ? input : {};
+    return buildRequest(OPERATIONS.PUBLISH, requestId, {
+      campaignId: String(source.campaignId == null ? '' : source.campaignId).trim(),
+      draftRevision: String(source.draftRevision == null ? '' : source.draftRevision).trim(),
+      schemaVersion: String(source.schemaVersion == null ? '' : source.schemaVersion).trim(),
+      contentHash: String(source.contentHash == null ? '' : source.contentHash).trim(),
+      content: source.content
+    });
+  }
+
+  function createGetPublicationRequest(campaignId, publicationId, requestId) {
+    return buildRequest(OPERATIONS.GET, requestId, {
+      campaignId: String(campaignId == null ? '' : campaignId).trim(),
+      publicationId: String(publicationId == null ? '' : publicationId).trim()
+    });
+  }
+
+  function validPublication(value) {
+    if (!exactKeys(value, PUBLICATION_KEYS)) return false;
+    if (normalizedCampaignId(value.campaignId) !== value.campaignId || normalizedPublicationId(value.publicationId) !== value.publicationId) return false;
+    if (!validPositiveVersion(value.version) || normalizedSchemaVersion(value.schemaVersion) !== value.schemaVersion || !validContentHash(value.contentHash)) return false;
+    try {
+      var copy = cloneStrict(value.content, [], '$.data.publication.content');
+      return isPlainObject(copy) && measureJsonBytes(copy) <= LIMITS.MAX_CONTENT_BYTES;
+    } catch (ignore) { return false; }
+  }
+
+  function validPublicationRecord(value) {
+    return exactKeys(value, PUBLICATION_RECORD_KEYS) &&
+      normalizedPublicationId(value.publicationId) === value.publicationId &&
+      normalizedCampaignId(value.campaignId) === value.campaignId &&
+      validPositiveVersion(value.version) &&
+      normalizedSchemaVersion(value.schemaVersion) === value.schemaVersion &&
+      validContentHash(value.contentHash) &&
+      normalizedDraftRevision(value.sourceDraftRevision) === value.sourceDraftRevision &&
+      validIsoUtc(value.createdAt) && value.status === 'PUBLISHED';
+  }
+
+  function validActiveReference(value) {
+    return exactKeys(value, ACTIVE_REFERENCE_KEYS) &&
+      normalizedCampaignId(value.campaignId) === value.campaignId &&
+      normalizedPublicationId(value.publicationId) === value.publicationId &&
+      validPositiveVersion(value.version) && validContentHash(value.contentHash) && validIsoUtc(value.activatedAt);
+  }
+
+  function validRemoteError(value) {
+    return exactKeys(value, ERROR_KEYS) && errorCodeKnown(value.code) && typeof value.message === 'string' && value.message.trim() !== '' && typeof value.retryable === 'boolean';
+  }
+
+  function pushIdentityIssue(issues, message, path) {
+    issues.push(createIssue(ERROR_CODES.REMOTE_IDENTITY_MISMATCH, message, path));
+  }
+
+  function validatePublishData(data, request, issues) {
+    if (!exactKeys(data, PUBLISH_DATA_KEYS) || !validPublication(data.publication) || !validPublicationRecord(data.record)) {
+      issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'publishPublication response data is invalid.', '$.data'));
+      return;
+    }
+    var publication = data.publication;
+    var record = data.record;
+    if (record.publicationId !== publication.publicationId || record.campaignId !== publication.campaignId || record.version !== publication.version || record.schemaVersion !== publication.schemaVersion || record.contentHash !== publication.contentHash) {
+      pushIdentityIssue(issues, 'PublicationRecord does not match PublishedCampaign.', '$.data.record');
+    }
+    if (request) {
+      if (publication.campaignId !== request.payload.campaignId) pushIdentityIssue(issues, 'Published campaignId does not match request.', '$.data.publication.campaignId');
+      if (publication.schemaVersion !== request.payload.schemaVersion) pushIdentityIssue(issues, 'Published schemaVersion does not match request.', '$.data.publication.schemaVersion');
+      if (publication.contentHash !== request.payload.contentHash) pushIdentityIssue(issues, 'Published contentHash does not match request.', '$.data.publication.contentHash');
+      if (record.sourceDraftRevision !== request.payload.draftRevision) pushIdentityIssue(issues, 'PublicationRecord sourceDraftRevision does not match request.', '$.data.record.sourceDraftRevision');
+    }
+  }
+
+  function validateGetData(data, request, issues) {
+    if (!exactKeys(data, GET_DATA_KEYS) || !validPublication(data.publication) || !validActiveReference(data.activeReference)) {
+      issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'getPublication response data is invalid.', '$.data'));
+      return;
+    }
+    var publication = data.publication;
+    var reference = data.activeReference;
+    if (reference.campaignId !== publication.campaignId || reference.publicationId !== publication.publicationId || reference.version !== publication.version || reference.contentHash !== publication.contentHash) {
+      pushIdentityIssue(issues, 'Active reference does not match publication.', '$.data.activeReference');
+    }
+    if (request && (publication.campaignId !== request.payload.campaignId || publication.publicationId !== request.payload.publicationId)) {
+      pushIdentityIssue(issues, 'Publication does not match getPublication request.', '$.data.publication');
+    }
+  }
+
+  function validateResponse(value, request) {
+    var issues = [];
+    var expectedRequest = request == null ? null : request;
+    if (expectedRequest) {
+      var requestValidation = validateRequest(expectedRequest);
+      if (!requestValidation.valid) return validation([createIssue(ERROR_CODES.INVALID_REQUEST, 'Expected request is invalid.', '$request')]);
+    }
+    if (!exactKeys(value, RESPONSE_KEYS)) return validation([createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'Remote response envelope shape is invalid.', '$')]);
+    if (value.protocolVersion !== PROTOCOL_VERSION) issues.push(createIssue(ERROR_CODES.UNSUPPORTED_PROTOCOL, 'Remote response protocolVersion is unsupported.', '$.protocolVersion'));
+    if (!operationKnown(value.operation)) issues.push(createIssue(ERROR_CODES.UNSUPPORTED_OPERATION, 'Remote response operation is unsupported.', '$.operation'));
+    if (normalizedRequestId(value.requestId) !== value.requestId) issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'Remote response requestId is invalid.', '$.requestId'));
+    if (typeof value.success !== 'boolean') issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'Remote response success must be boolean.', '$.success'));
+    if (expectedRequest) {
+      if (value.operation !== expectedRequest.operation) pushIdentityIssue(issues, 'Response operation does not match request.', '$.operation');
+      if (value.requestId !== expectedRequest.requestId) pushIdentityIssue(issues, 'Response requestId does not match request.', '$.requestId');
+    }
+    if (value.success === true) {
+      if (value.error !== null || !isPlainObject(value.data)) {
+        issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'Successful response requires data and null error.', '$'));
+      } else if (value.operation === OPERATIONS.PUBLISH) validatePublishData(value.data, expectedRequest && expectedRequest.operation === OPERATIONS.PUBLISH ? expectedRequest : null, issues);
+      else if (value.operation === OPERATIONS.GET) validateGetData(value.data, expectedRequest && expectedRequest.operation === OPERATIONS.GET ? expectedRequest : null, issues);
+    } else if (value.success === false) {
+      if (value.data !== null || !validRemoteError(value.error)) issues.push(createIssue(ERROR_CODES.REMOTE_RESPONSE_INVALID, 'Failed response requires null data and a valid error.', '$'));
+    }
+    return validation(issues);
+  }
+
+  function createLocalResponseError(code, message) {
+    return deepFreeze({ code: code, message: String(message || code), retryable: false });
+  }
+
+  function parseResponse(value, request) {
+    var result = validateResponse(value, request);
+    if (!result.valid) {
+      var first = result.issues[0];
+      return deepFreeze({
+        accepted: false,
+        response: null,
+        error: createLocalResponseError(first.code === ERROR_CODES.REMOTE_IDENTITY_MISMATCH ? ERROR_CODES.REMOTE_IDENTITY_MISMATCH : ERROR_CODES.REMOTE_RESPONSE_INVALID, first.message)
+      });
+    }
+    return deepFreeze({ accepted: true, response: frozenCopy(value), error: null });
+  }
+
+  function isRequest(value) { return validateRequest(value).valid && Object.isFrozen(value); }
+  function isResponse(value, request) { return validateResponse(value, request).valid && Object.isFrozen(value); }
+  function isParsedResponse(value) {
+    if (!exactKeys(value, PARSED_RESPONSE_KEYS) || !Object.isFrozen(value) || typeof value.accepted !== 'boolean') return false;
+    if (value.accepted) return value.error === null && value.response !== null && isResponse(value.response);
+    return value.response === null && validRemoteError(value.error) && (value.error.code === ERROR_CODES.REMOTE_RESPONSE_INVALID || value.error.code === ERROR_CODES.REMOTE_IDENTITY_MISMATCH);
+  }
+
+  window.CRIOS_REMOTE_PUBLICATION_CONTRACT = Object.freeze({
+    version: VERSION,
+    constants: CONSTANTS,
+    createPublishRequest: createPublishRequest,
+    createGetPublicationRequest: createGetPublicationRequest,
+    validateRequest: validateRequest,
+    validateResponse: validateResponse,
+    parseResponse: parseResponse,
+    isRequest: isRequest,
+    isResponse: isResponse,
+    isParsedResponse: isParsedResponse,
+    measureJsonBytes: measureJsonBytes
+  });
+})();
+
+;
+/* ---- js/publication/remote/remote-publication-client.js ---- */
+/* CRIOS Publication Remote - transport client */
+(function(){
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var ERROR_CODES = Object.freeze({
+    CLIENT_UNAVAILABLE: 'REMOTE_CLIENT_UNAVAILABLE',
+    TRANSPORT_FAILED: 'REMOTE_TRANSPORT_FAILED',
+    HTTP_ERROR: 'REMOTE_HTTP_ERROR',
+    RESPONSE_PARSE_FAILED: 'REMOTE_RESPONSE_PARSE_FAILED'
+  });
+
+  function clone(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(clone);
+    var copy = {};
+    Object.keys(value).forEach(function(key){ copy[key] = clone(value[key]); });
+    return copy;
+  }
+
+  function freeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function(key){ freeze(value[key]); });
+    return Object.freeze(value);
+  }
+
+  function frozen(value) {
+    return freeze(clone(value));
+  }
+
+  function text(value) {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  function errorPayload(code, message, retryable, metadata) {
+    return frozen({
+      code: String(code || ERROR_CODES.TRANSPORT_FAILED),
+      message: String(message || code || 'Remote publication transport failed.'),
+      retryable: Boolean(retryable),
+      metadata: metadata == null ? null : metadata
+    });
+  }
+
+  function result(success, requestId, data, error) {
+    return frozen({
+      success: Boolean(success),
+      requestId: String(requestId || ''),
+      data: success ? data : null,
+      error: success ? null : error
+    });
+  }
+
+  function validEndpoint(value) {
+    var endpoint = text(value);
+    return endpoint && !/[\u0000-\u001F\u007F]/.test(endpoint) ? endpoint : '';
+  }
+
+  function defaultRequestIdFactory(operation) {
+    var suffix = '';
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      suffix = window.crypto.randomUUID();
+    } else {
+      suffix = String(Date.now()) + '-' + Math.random().toString(36).slice(2);
+    }
+    return 'crios-' + String(operation || 'remote') + '-' + suffix;
+  }
+
+  function createClient(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var contract = opts.contract || window.CRIOS_REMOTE_PUBLICATION_CONTRACT || null;
+    var endpoint = validEndpoint(opts.endpoint);
+    var fetchImpl = typeof opts.fetchImpl === 'function'
+      ? opts.fetchImpl
+      : (typeof window.fetch === 'function' ? window.fetch.bind(window) : null);
+    var requestIdFactory = typeof opts.requestIdFactory === 'function'
+      ? opts.requestIdFactory
+      : defaultRequestIdFactory;
+    var timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0
+      ? Math.floor(Number(opts.timeoutMs))
+      : 30000;
+
+    function available() {
+      return Boolean(contract && endpoint && fetchImpl &&
+        typeof contract.createPublishRequest === 'function' &&
+        typeof contract.createGetPublicationRequest === 'function' &&
+        typeof contract.parseResponse === 'function');
+    }
+
+    function createRequestId(operation, supplied) {
+      var explicit = text(supplied);
+      if (explicit) return explicit;
+      var generated = text(requestIdFactory(operation));
+      if (!generated) throw new Error('requestIdFactory returned an empty id.');
+      return generated;
+    }
+
+    function clientUnavailable(requestId) {
+      return result(false, requestId, null, errorPayload(
+        ERROR_CODES.CLIENT_UNAVAILABLE,
+        'Remote publication client is not configured.',
+        false,
+        null
+      ));
+    }
+
+    async function fetchText(url, init) {
+      var timer = null;
+      var controller = null;
+      var requestInit = Object.assign({}, init || {});
+
+      if (typeof AbortController === 'function' && timeoutMs > 0) {
+        controller = new AbortController();
+        requestInit.signal = controller.signal;
+        timer = setTimeout(function(){ controller.abort(); }, timeoutMs);
+      }
+
+      try {
+        var response = await fetchImpl(url, requestInit);
+        if (!response || typeof response.text !== 'function') {
+          return { ok: false, status: 0, text: '', error: errorPayload(ERROR_CODES.TRANSPORT_FAILED, 'Remote fetch returned an invalid response object.', true, null) };
+        }
+        var body = await response.text();
+        if (response.ok === false) {
+          var status = Number(response.status || 0);
+          return {
+            ok: false,
+            status: status,
+            text: body,
+            error: errorPayload(ERROR_CODES.HTTP_ERROR, 'Remote publication endpoint returned HTTP ' + status + '.', status === 0 || status === 408 || status === 429 || status >= 500, { status: status })
+          };
+        }
+        return { ok: true, status: Number(response.status || 200), text: body, error: null };
+      } catch (error) {
+        var aborted = Boolean(error && (error.name === 'AbortError' || error.code === 'ABORT_ERR'));
+        return {
+          ok: false,
+          status: 0,
+          text: '',
+          error: errorPayload(
+            ERROR_CODES.TRANSPORT_FAILED,
+            aborted ? 'Remote publication request timed out.' : String(error && error.message || error || 'Remote publication transport failed.'),
+            true,
+            { timeout: aborted }
+          )
+        };
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    }
+
+    function parseBody(body, request, requestId) {
+      var raw;
+      try {
+        raw = JSON.parse(String(body || ''));
+      } catch (error) {
+        return result(false, requestId, null, errorPayload(
+          ERROR_CODES.RESPONSE_PARSE_FAILED,
+          'Remote publication response is not valid JSON.',
+          true,
+          { message: String(error && error.message || error) }
+        ));
+      }
+
+      var parsed = contract.parseResponse(raw, request);
+      if (!parsed || parsed.accepted !== true || !parsed.response) {
+        var rejected = parsed && parsed.error ? parsed.error : null;
+        return result(false, requestId, null, errorPayload(
+          rejected && rejected.code || ERROR_CODES.RESPONSE_PARSE_FAILED,
+          rejected && rejected.message || 'Remote publication response failed contract validation.',
+          false,
+          null
+        ));
+      }
+
+      if (!parsed.response.success) {
+        return result(false, requestId, null, errorPayload(
+          parsed.response.error.code,
+          parsed.response.error.message,
+          parsed.response.error.retryable,
+          null
+        ));
+      }
+
+      return result(true, requestId, parsed.response.data, null);
+    }
+
+    async function executeWrite(request) {
+      var requestId = request && request.requestId ? request.requestId : '';
+      if (!available()) return clientUnavailable(requestId);
+
+      var transport = await fetchText(endpoint, {
+        method: 'POST',
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ request: request })
+      });
+
+      if (!transport.ok) return result(false, requestId, null, transport.error);
+      return parseBody(transport.text, request, requestId);
+    }
+
+    async function executeRead(request) {
+      var requestId = request && request.requestId ? request.requestId : '';
+      if (!available()) return clientUnavailable(requestId);
+
+      var payload = request.payload || {};
+      var separator = endpoint.indexOf('?') >= 0 ? '&' : '?';
+      var url = endpoint + separator + [
+        'accion=getPublication',
+        'protocolVersion=' + encodeURIComponent(request.protocolVersion),
+        'operation=' + encodeURIComponent(request.operation),
+        'requestId=' + encodeURIComponent(request.requestId),
+        'campaignId=' + encodeURIComponent(payload.campaignId || ''),
+        'publicationId=' + encodeURIComponent(payload.publicationId || ''),
+        '_=' + encodeURIComponent(String(Date.now()))
+      ].join('&');
+
+      var transport = await fetchText(url, {
+        method: 'GET',
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'follow'
+      });
+
+      if (!transport.ok) return result(false, requestId, null, transport.error);
+      return parseBody(transport.text, request, requestId);
+    }
+
+    async function publishPublication(input, callOptions) {
+      var optsCall = callOptions && typeof callOptions === 'object' ? callOptions : {};
+      var requestId;
+      try {
+        requestId = createRequestId('publish', optsCall.requestId);
+      } catch (error) {
+        return result(false, '', null, errorPayload(ERROR_CODES.CLIENT_UNAVAILABLE, error.message, false, null));
+      }
+      if (!available()) return clientUnavailable(requestId);
+      var request;
+      try {
+        request = contract.createPublishRequest(input, requestId);
+      } catch (errorRequest) {
+        return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null));
+      }
+      return executeWrite(request);
+    }
+
+    async function getPublication(campaignId, publicationId, callOptions) {
+      var optsCall = callOptions && typeof callOptions === 'object' ? callOptions : {};
+      var requestId;
+      try {
+        requestId = createRequestId('get', optsCall.requestId);
+      } catch (error) {
+        return result(false, '', null, errorPayload(ERROR_CODES.CLIENT_UNAVAILABLE, error.message, false, null));
+      }
+      if (!available()) return clientUnavailable(requestId);
+      var request;
+      try {
+        request = contract.createGetPublicationRequest(campaignId, publicationId, requestId);
+      } catch (errorRequest) {
+        return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null));
+      }
+      return executeRead(request);
+    }
+
+    return Object.freeze({
+      publishPublication: publishPublication,
+      getPublication: getPublication
+    });
+  }
+
+  window.CRIOS_REMOTE_PUBLICATION_CLIENT = Object.freeze({
+    version: VERSION,
+    errorCodes: ERROR_CODES,
+    createClient: createClient
+  });
+})();
+
+;
+/* ---- js/publication/remote/remote-publication-deployment-config.js ---- */
+/* CRIOS Publication Remote - deployment configuration bridge */
+(function(){
+  'use strict';
+
+  var VERSION = '1.0.0';
+
+  function text(value) {
+    return value == null ? '' : String(value).trim();
+  }
+
+  function timeout(value) {
+    var number = Number(value);
+    return Number.isFinite(number) && number > 0 ? Math.floor(number) : 30000;
+  }
+
+  function getConfig() {
+    return typeof CRIOS_CONFIG !== 'undefined' && CRIOS_CONFIG && typeof CRIOS_CONFIG === 'object'
+      ? CRIOS_CONFIG
+      : null;
+  }
+
+  function configure() {
+    var config = getConfig();
+    var endpoint = config ? text(config.publicationEndpoint) : '';
+    if (!endpoint) {
+      return Object.freeze({ configured: false, endpoint: '' });
+    }
+
+    var timeoutMs = timeout(config.publicationTimeoutMs);
+
+    window.CRIOS_RUNTIME_REMOTE_PUBLICATION_CONFIG = Object.freeze({
+      endpoint: endpoint,
+      timeoutMs: timeoutMs
+    });
+
+    window.CRIOS_STUDIO_REMOTE_PUBLICATION_CONFIG = Object.freeze({
+      endpoint: endpoint,
+      timeoutMs: timeoutMs
+    });
+
+    return Object.freeze({ configured: true, endpoint: endpoint });
+  }
+
+  window.CRIOS_REMOTE_PUBLICATION_DEPLOYMENT_CONFIG = Object.freeze({
+    version: VERSION,
+    configure: configure
+  });
+
+  configure();
+})();
+
+;
+/* ---- js/publication/activation/activation-model.js ---- */
+/* CRIOS Publication Activation - model and primitives */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL || {};
+  root.internals = root.internals || {};
+  var internals = root.internals;
+
+  var ACTIONS = Object.freeze({
+    ACTIVATE: 'ACTIVATE',
+    DEACTIVATE: 'DEACTIVATE',
+    ROLLBACK: 'ROLLBACK'
+  });
+
+  var ERROR_CODES = Object.freeze({
+    INVALID_CAMPAIGN_ID: 'INVALID_CAMPAIGN_ID',
+    INVALID_PUBLICATION_ID: 'INVALID_PUBLICATION_ID',
+    PUBLICATION_NOT_FOUND: 'PUBLICATION_NOT_FOUND',
+    CAMPAIGN_MISMATCH: 'CAMPAIGN_MISMATCH',
+    CONTENT_HASH_MISMATCH: 'CONTENT_HASH_MISMATCH',
+    VERSION_MISMATCH: 'VERSION_MISMATCH',
+    NO_ACTIVE_PUBLICATION: 'NO_ACTIVE_PUBLICATION',
+    ROLLBACK_TARGET_INVALID: 'ROLLBACK_TARGET_INVALID',
+    ACTIVATION_CONFLICT: 'ACTIVATION_CONFLICT',
+    ACTIVATION_STORE_FAILED: 'ACTIVATION_STORE_FAILED',
+    ACTIVATION_ID_FAILED: 'ACTIVATION_ID_FAILED',
+    RESOLUTION_FAILED: 'RESOLUTION_FAILED'
+  });
+
+  var CONSTANTS = Object.freeze({
+    actions: ACTIONS,
+    errorCodes: ERROR_CODES
+  });
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  }
+
+  function cloneStrict(value, seen, path) {
+    var kind = typeof value;
+    if (value === null) return null;
+    if (kind === 'string' || kind === 'boolean') return value;
+    if (kind === 'number') {
+      if (!Number.isFinite(value)) throw new Error('Non-finite number at ' + path + '.');
+      return value;
+    }
+    if (kind === 'undefined' || kind === 'function' || kind === 'symbol' || kind === 'bigint') {
+      throw new Error('Unsupported value at ' + path + '.');
+    }
+    if (seen.has(value)) throw new Error('Circular reference at ' + path + '.');
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      var arrayCopy = new Array(value.length);
+      for (var i = 0; i < value.length; i += 1) {
+        arrayCopy[i] = cloneStrict(value[i], seen, path + '[' + i + ']');
+      }
+      seen.delete(value);
+      return arrayCopy;
+    }
+
+    if (!isPlainObject(value)) throw new Error('Only plain objects are supported at ' + path + '.');
+    var objectCopy = {};
+    var keys = Object.keys(value);
+    for (var j = 0; j < keys.length; j += 1) {
+      objectCopy[keys[j]] = cloneStrict(value[keys[j]], seen, path + '.' + keys[j]);
+    }
+    seen.delete(value);
+    return objectCopy;
+  }
+
+  function deepClone(value) {
+    return cloneStrict(value, new Set(), '$');
+  }
+
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i += 1) deepFreeze(value[keys[i]]);
+    return Object.freeze(value);
+  }
+
+  function frozenCopy(value) {
+    if (value == null) return value;
+    return deepFreeze(deepClone(value));
+  }
+
+  function exactKeys(value, expected) {
+    if (!isPlainObject(value)) return false;
+    var keys = Object.keys(value).sort();
+    var sortedExpected = expected.slice().sort();
+    if (keys.length !== sortedExpected.length) return false;
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i] !== sortedExpected[i]) return false;
+    }
+    return true;
+  }
+
+  function isNonEmptyString(value) {
+    return typeof value === 'string' && value.trim() !== '';
+  }
+
+  function isNullablePublicationId(value) {
+    return value === null || isNonEmptyString(value);
+  }
+
+  function isActivePublicationReference(value) {
+    if (!exactKeys(value, ['campaignId', 'publicationId', 'version', 'contentHash', 'activatedAt'])) return false;
+    return isNonEmptyString(value.campaignId) &&
+      isNonEmptyString(value.publicationId) &&
+      Number.isInteger(value.version) && value.version > 0 &&
+      isNonEmptyString(value.contentHash) &&
+      isNonEmptyString(value.activatedAt);
+  }
+
+  function isActivationRecord(value) {
+    if (!exactKeys(value, ['activationId', 'action', 'campaignId', 'previousPublicationId', 'nextPublicationId', 'occurredAt'])) return false;
+    return isNonEmptyString(value.activationId) &&
+      Object.prototype.hasOwnProperty.call(ACTIONS, value.action) &&
+      isNonEmptyString(value.campaignId) &&
+      isNullablePublicationId(value.previousPublicationId) &&
+      isNullablePublicationId(value.nextPublicationId) &&
+      isNonEmptyString(value.occurredAt);
+  }
+
+  function isActivationResult(value) {
+    if (!exactKeys(value, ['success', 'changed', 'reference', 'publication', 'record', 'error'])) return false;
+    if (typeof value.success !== 'boolean' || typeof value.changed !== 'boolean') return false;
+    if (value.reference !== null && !isActivePublicationReference(value.reference)) return false;
+    if (value.record !== null && !isActivationRecord(value.record)) return false;
+    if (value.success) {
+      if (value.error !== null) return false;
+      return value.changed ? value.record !== null : value.record === null;
+    }
+    return value.changed === false && value.record === null && value.error !== null;
+  }
+
+  function createActivePublicationReference(input) {
+    var source = isPlainObject(input) ? input : {};
+    return deepFreeze({
+      campaignId: String(source.campaignId || '').trim(),
+      publicationId: String(source.publicationId || '').trim(),
+      version: Number(source.version),
+      contentHash: String(source.contentHash || '').trim(),
+      activatedAt: String(source.activatedAt || '').trim()
+    });
+  }
+
+  function createActivationRecord(input) {
+    var source = isPlainObject(input) ? input : {};
+    return deepFreeze({
+      activationId: String(source.activationId || '').trim(),
+      action: String(source.action || ''),
+      campaignId: String(source.campaignId || '').trim(),
+      previousPublicationId: source.previousPublicationId == null ? null : String(source.previousPublicationId).trim(),
+      nextPublicationId: source.nextPublicationId == null ? null : String(source.nextPublicationId).trim(),
+      occurredAt: String(source.occurredAt || '').trim()
+    });
+  }
+
+  function createActivationResult(input) {
+    var source = isPlainObject(input) ? input : {};
+    return deepFreeze({
+      success: Boolean(source.success),
+      changed: Boolean(source.changed),
+      reference: source.reference == null ? null : deepClone(source.reference),
+      publication: source.publication == null ? null : deepClone(source.publication),
+      record: source.record == null ? null : deepClone(source.record),
+      error: source.error == null ? null : deepClone(source.error)
+    });
+  }
+
+  function createError(code, message, metadata) {
+    var error = new Error(String(message || code));
+    error.code = code;
+    error.metadata = metadata == null ? null : frozenCopy(metadata);
+    return error;
+  }
+
+  function createErrorPayload(code, message, metadata) {
+    return deepFreeze({
+      code: String(code),
+      message: String(message || code),
+      metadata: metadata == null ? null : deepClone(metadata)
+    });
+  }
+
+  internals.constants = CONSTANTS;
+  internals.deepClone = deepClone;
+  internals.deepFreeze = deepFreeze;
+  internals.frozenCopy = frozenCopy;
+  internals.createError = createError;
+  internals.createErrorPayload = createErrorPayload;
+  internals.createActivePublicationReference = createActivePublicationReference;
+  internals.createActivationRecord = createActivationRecord;
+  internals.createActivationResult = createActivationResult;
+  internals.isActivePublicationReference = isActivePublicationReference;
+  internals.isActivationRecord = isActivationRecord;
+  internals.isActivationResult = isActivationResult;
+
+  window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL = root;
+})();
+
+;
+/* ---- js/publication/activation/activation-store.js ---- */
+/* CRIOS Publication Activation - in-memory store */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createActivePublicationReference !== 'function') {
+    throw new Error('CRIOS Publication Activation: model must be loaded before store.');
+  }
+
+  var ERROR_CODES = internals.constants.errorCodes;
+
+  function currentPublicationId(activeByCampaign, campaignId) {
+    var current = activeByCampaign.get(campaignId);
+    return current ? current.publicationId : null;
+  }
+
+  function createInMemoryActivationStore() {
+    var activeByCampaign = new Map();
+    var historyByCampaign = new Map();
+    var usedActivationIds = new Set();
+
+    function commit(reference, record, options) {
+      var opts = options && typeof options === 'object' ? options : {};
+      if (reference !== null && !internals.isActivePublicationReference(reference)) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Invalid final active publication reference.');
+      }
+      if (!internals.isActivationRecord(record)) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Invalid activation record.');
+      }
+
+      var campaignId = record.campaignId;
+      if (reference !== null && reference.campaignId !== campaignId) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Reference and record campaignId mismatch.');
+      }
+      if (record.action === internals.constants.actions.DEACTIVATE && reference !== null) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Deactivation final reference must be null.');
+      }
+      if (record.action === internals.constants.actions.DEACTIVATE && record.nextPublicationId !== null) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Deactivation nextPublicationId must be null.');
+      }
+      if (reference !== null && record.nextPublicationId !== reference.publicationId) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_STORE_FAILED, 'Reference and record nextPublicationId mismatch.');
+      }
+
+      var currentId = currentPublicationId(activeByCampaign, campaignId);
+      if (record.previousPublicationId !== currentId) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_CONFLICT, 'Activation record does not match current state.', {
+          expected: record.previousPublicationId,
+          observed: currentId
+        });
+      }
+      if (Object.prototype.hasOwnProperty.call(opts, 'expectedActivePublicationId')) {
+        var expectedId = opts.expectedActivePublicationId == null ? null : String(opts.expectedActivePublicationId).trim();
+        if (expectedId !== currentId) {
+          throw internals.createError(ERROR_CODES.ACTIVATION_CONFLICT, 'Active publication changed before commit.', {
+            expected: expectedId,
+            observed: currentId
+          });
+        }
+      }
+      if (usedActivationIds.has(record.activationId)) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_ID_FAILED, 'activationId is already in use.');
+      }
+
+      var storedReference = reference === null ? null : internals.frozenCopy(reference);
+      var storedRecord = internals.frozenCopy(record);
+      var previousHistory = historyByCampaign.get(campaignId) || [];
+      var nextHistory = previousHistory.slice();
+      nextHistory.push(storedRecord);
+
+      if (storedReference === null) activeByCampaign.delete(campaignId);
+      else activeByCampaign.set(campaignId, storedReference);
+      historyByCampaign.set(campaignId, nextHistory);
+      usedActivationIds.add(storedRecord.activationId);
+
+      return internals.deepFreeze({
+        reference: storedReference === null ? null : internals.deepClone(storedReference),
+        record: internals.deepClone(storedRecord)
+      });
+    }
+
+    function getActiveReference(campaignId) {
+      var key = String(campaignId || '').trim();
+      var reference = activeByCampaign.get(key);
+      return reference ? internals.frozenCopy(reference) : null;
+    }
+
+    function listHistory(campaignId) {
+      var key = String(campaignId || '').trim();
+      return internals.frozenCopy(historyByCampaign.get(key) || []);
+    }
+
+    function snapshot() {
+      var activeReferences = [];
+      var history = [];
+      activeByCampaign.forEach(function(reference){ activeReferences.push(internals.deepClone(reference)); });
+      historyByCampaign.forEach(function(records){
+        for (var i = 0; i < records.length; i += 1) history.push(internals.deepClone(records[i]));
+      });
+      activeReferences.sort(function(a, b){ return a.campaignId < b.campaignId ? -1 : a.campaignId > b.campaignId ? 1 : 0; });
+      history.sort(function(a, b){ return a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : 0; });
+      return internals.deepFreeze({ activeReferences: activeReferences, history: history });
+    }
+
+    return Object.freeze({
+      commit: commit,
+      getActiveReference: getActiveReference,
+      listHistory: listHistory,
+      snapshot: snapshot
+    });
+  }
+
+  internals.createInMemoryActivationStore = createInMemoryActivationStore;
+})();
+
+;
+/* ---- js/publication/activation/activation-service.js ---- */
+/* CRIOS Publication Activation - service */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createInMemoryActivationStore !== 'function') {
+    throw new Error('CRIOS Publication Activation: store must be loaded before service.');
+  }
+
+  var ACTIONS = internals.constants.actions;
+  var ERROR_CODES = internals.constants.errorCodes;
+
+  function defaultClock() {
+    return new Date().toISOString();
+  }
+
+  function createDefaultActivationIdFactory() {
+    var sequence = 0;
+    return function(){
+      sequence += 1;
+      return 'activation-' + sequence;
+    };
+  }
+
+  function failure(code, message, metadata, reference) {
+    return internals.createActivationResult({
+      success: false,
+      changed: false,
+      reference: reference || null,
+      publication: null,
+      record: null,
+      error: internals.createErrorPayload(code, message, metadata || null)
+    });
+  }
+
+  function createActivationService(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var publicationReader = typeof opts.publicationReader === 'function' ? opts.publicationReader : function(){ return null; };
+    var publicationLister = typeof opts.publicationLister === 'function' ? opts.publicationLister : function(){ return []; };
+    var canonicalizer = typeof opts.canonicalizer === 'function' ? opts.canonicalizer : null;
+    var hashCalculator = typeof opts.hashCalculator === 'function' ? opts.hashCalculator : null;
+    var activationStore = opts.activationStore && typeof opts.activationStore.commit === 'function'
+      ? opts.activationStore
+      : internals.createInMemoryActivationStore();
+    var clock = typeof opts.clock === 'function' ? opts.clock : defaultClock;
+    var activationIdFactory = typeof opts.activationIdFactory === 'function'
+      ? opts.activationIdFactory
+      : createDefaultActivationIdFactory();
+
+    function validCampaignId(campaignId) {
+      return typeof campaignId === 'string' && campaignId.trim() !== '';
+    }
+
+    function validPublicationId(publicationId) {
+      return typeof publicationId === 'string' && publicationId.trim() !== '';
+    }
+
+    function expectedFrom(callOptions) {
+      if (!callOptions || !Object.prototype.hasOwnProperty.call(callOptions, 'expectedActivePublicationId')) {
+        return { supplied: false, value: null };
+      }
+      return {
+        supplied: true,
+        value: callOptions.expectedActivePublicationId == null ? null : String(callOptions.expectedActivePublicationId).trim()
+      };
+    }
+
+    function conflictIfNeeded(expected, reference) {
+      var observed = reference ? reference.publicationId : null;
+      if (expected.supplied && expected.value !== observed) {
+        return failure(ERROR_CODES.ACTIVATION_CONFLICT, 'Active publication does not match expectedActivePublicationId.', {
+          expected: expected.value,
+          observed: observed
+        }, reference);
+      }
+      return null;
+    }
+
+    async function verifyPublication(campaignId, publicationId) {
+      var publication;
+      try {
+        publication = publicationReader(publicationId);
+        if (publication && typeof publication.then === 'function') publication = await publication;
+      } catch (readError) {
+        return { error: failure(ERROR_CODES.RESOLUTION_FAILED, 'Failed to read publication.', { message: String(readError && readError.message || readError) }) };
+      }
+      if (!publication) return { error: failure(ERROR_CODES.PUBLICATION_NOT_FOUND, 'Publication was not found.') };
+      if (publication.campaignId !== campaignId) {
+        return { error: failure(ERROR_CODES.CAMPAIGN_MISMATCH, 'Publication belongs to a different campaign.') };
+      }
+      if (!Number.isInteger(publication.version) || publication.version <= 0) {
+        return { error: failure(ERROR_CODES.VERSION_MISMATCH, 'Publication version is invalid.') };
+      }
+      if (!canonicalizer || !hashCalculator) {
+        return { error: failure(ERROR_CODES.RESOLUTION_FAILED, 'Canonicalizer and hash calculator are required.') };
+      }
+      try {
+        var canonicalContent = canonicalizer(publication);
+        var calculatedHash = await hashCalculator(canonicalContent);
+        if (String(calculatedHash) !== String(publication.contentHash)) {
+          return { error: failure(ERROR_CODES.CONTENT_HASH_MISMATCH, 'Publication contentHash verification failed.') };
+        }
+      } catch (verificationError) {
+        return { error: failure(ERROR_CODES.RESOLUTION_FAILED, 'Publication verification failed.', {
+          message: String(verificationError && verificationError.message || verificationError)
+        }) };
+      }
+      return { publication: internals.frozenCopy(publication) };
+    }
+
+    function createRecord(action, campaignId, previousPublicationId, nextPublicationId) {
+      var activationId;
+      try {
+        activationId = String(activationIdFactory() || '').trim();
+      } catch (idError) {
+        throw internals.createError(ERROR_CODES.ACTIVATION_ID_FAILED, 'activationIdFactory failed.', {
+          message: String(idError && idError.message || idError)
+        });
+      }
+      if (!activationId) throw internals.createError(ERROR_CODES.ACTIVATION_ID_FAILED, 'activationIdFactory returned an empty id.');
+      return internals.createActivationRecord({
+        activationId: activationId,
+        action: action,
+        campaignId: campaignId,
+        previousPublicationId: previousPublicationId,
+        nextPublicationId: nextPublicationId,
+        occurredAt: String(clock() || '').trim()
+      });
+    }
+
+    function commitResult(reference, publication, record, expected) {
+      try {
+        activationStore.commit(reference, record, expected.supplied ? { expectedActivePublicationId: expected.value } : {});
+      } catch (commitError) {
+        var code = commitError && commitError.code ? commitError.code : ERROR_CODES.ACTIVATION_STORE_FAILED;
+        return failure(code, commitError && commitError.message || 'Activation store commit failed.', commitError && commitError.metadata || null, activationStore.getActiveReference(record.campaignId));
+      }
+      return internals.createActivationResult({
+        success: true,
+        changed: true,
+        reference: reference,
+        publication: publication,
+        record: record,
+        error: null
+      });
+    }
+
+    async function activatePublication(campaignId, publicationId, callOptions) {
+      if (!validCampaignId(campaignId)) return failure(ERROR_CODES.INVALID_CAMPAIGN_ID, 'campaignId is required.');
+      if (!validPublicationId(publicationId)) return failure(ERROR_CODES.INVALID_PUBLICATION_ID, 'publicationId is required.');
+      var campaignKey = campaignId.trim();
+      var publicationKey = publicationId.trim();
+      var verified = await verifyPublication(campaignKey, publicationKey);
+      if (verified.error) return verified.error;
+
+      var current = activationStore.getActiveReference(campaignKey);
+      var expected = expectedFrom(callOptions);
+      var conflict = conflictIfNeeded(expected, current);
+      if (conflict) return conflict;
+      if (current && current.publicationId === publicationKey) {
+        return internals.createActivationResult({ success: true, changed: false, reference: current, publication: verified.publication, record: null, error: null });
+      }
+
+      var timestamp = String(clock() || '').trim();
+      var reference = internals.createActivePublicationReference({
+        campaignId: campaignKey,
+        publicationId: publicationKey,
+        version: verified.publication.version,
+        contentHash: verified.publication.contentHash,
+        activatedAt: timestamp
+      });
+      var record;
+      try {
+        record = createRecord(ACTIONS.ACTIVATE, campaignKey, current ? current.publicationId : null, publicationKey);
+      } catch (recordError) {
+        return failure(recordError.code || ERROR_CODES.ACTIVATION_ID_FAILED, recordError.message, recordError.metadata || null, current);
+      }
+      return commitResult(reference, verified.publication, record, expected);
+    }
+
+    function deactivatePublication(campaignId, callOptions) {
+      if (!validCampaignId(campaignId)) return failure(ERROR_CODES.INVALID_CAMPAIGN_ID, 'campaignId is required.');
+      var campaignKey = campaignId.trim();
+      var current = activationStore.getActiveReference(campaignKey);
+      var expected = expectedFrom(callOptions);
+      var conflict = conflictIfNeeded(expected, current);
+      if (conflict) return conflict;
+      if (!current) {
+        return internals.createActivationResult({ success: true, changed: false, reference: null, publication: null, record: null, error: null });
+      }
+      var record;
+      try {
+        record = createRecord(ACTIONS.DEACTIVATE, campaignKey, current.publicationId, null);
+      } catch (recordError) {
+        return failure(recordError.code || ERROR_CODES.ACTIVATION_ID_FAILED, recordError.message, recordError.metadata || null, current);
+      }
+      return commitResult(null, null, record, expected);
+    }
+
+    async function rollbackPublication(campaignId, targetPublicationId, callOptions) {
+      if (!validCampaignId(campaignId)) return failure(ERROR_CODES.INVALID_CAMPAIGN_ID, 'campaignId is required.');
+      if (!validPublicationId(targetPublicationId)) return failure(ERROR_CODES.INVALID_PUBLICATION_ID, 'targetPublicationId is required.');
+      var campaignKey = campaignId.trim();
+      var targetKey = targetPublicationId.trim();
+      var current = activationStore.getActiveReference(campaignKey);
+      if (!current) return failure(ERROR_CODES.NO_ACTIVE_PUBLICATION, 'No active publication exists for rollback.');
+      var expected = expectedFrom(callOptions);
+      var conflict = conflictIfNeeded(expected, current);
+      if (conflict) return conflict;
+
+      var verified = await verifyPublication(campaignKey, targetKey);
+      if (verified.error) return verified.error;
+      if (targetKey === current.publicationId || verified.publication.version >= current.version) {
+        return failure(ERROR_CODES.ROLLBACK_TARGET_INVALID, 'Rollback target must be an older publication.', null, current);
+      }
+      var history = activationStore.listHistory(campaignKey);
+      var previouslyActive = history.some(function(record){ return record.nextPublicationId === targetKey; });
+      if (!previouslyActive) {
+        return failure(ERROR_CODES.ROLLBACK_TARGET_INVALID, 'Rollback target was never active.', null, current);
+      }
+
+      var reference = internals.createActivePublicationReference({
+        campaignId: campaignKey,
+        publicationId: targetKey,
+        version: verified.publication.version,
+        contentHash: verified.publication.contentHash,
+        activatedAt: String(clock() || '').trim()
+      });
+      var record;
+      try {
+        record = createRecord(ACTIONS.ROLLBACK, campaignKey, current.publicationId, targetKey);
+      } catch (recordError) {
+        return failure(recordError.code || ERROR_CODES.ACTIVATION_ID_FAILED, recordError.message, recordError.metadata || null, current);
+      }
+      return commitResult(reference, verified.publication, record, expected);
+    }
+
+    function getActiveReference(campaignId) {
+      if (!validCampaignId(campaignId)) return null;
+      return activationStore.getActiveReference(campaignId.trim());
+    }
+
+    async function resolveActivePublication(campaignId) {
+      if (!validCampaignId(campaignId)) return failure(ERROR_CODES.INVALID_CAMPAIGN_ID, 'campaignId is required.');
+      var campaignKey = campaignId.trim();
+      var reference = activationStore.getActiveReference(campaignKey);
+      if (!reference) return failure(ERROR_CODES.NO_ACTIVE_PUBLICATION, 'No active publication exists.');
+      var verified = await verifyPublication(campaignKey, reference.publicationId);
+      if (verified.error) return verified.error;
+      if (verified.publication.version !== reference.version) {
+        return failure(ERROR_CODES.VERSION_MISMATCH, 'Active reference version does not match publication.', null, reference);
+      }
+      if (verified.publication.contentHash !== reference.contentHash) {
+        return failure(ERROR_CODES.CONTENT_HASH_MISMATCH, 'Active reference contentHash does not match publication.', null, reference);
+      }
+      return internals.createActivationResult({
+        success: true,
+        changed: false,
+        reference: reference,
+        publication: verified.publication,
+        record: null,
+        error: null
+      });
+    }
+
+    function listHistory(campaignId) {
+      if (!validCampaignId(campaignId)) return Object.freeze([]);
+      return activationStore.listHistory(campaignId.trim());
+    }
+
+    function snapshot() {
+      var storeSnapshot = activationStore.snapshot();
+      var publicationsByCampaign = {};
+      for (var i = 0; i < storeSnapshot.activeReferences.length; i += 1) {
+        var campaignId = storeSnapshot.activeReferences[i].campaignId;
+        try {
+          publicationsByCampaign[campaignId] = internals.frozenCopy(publicationLister(campaignId) || []);
+        } catch (ignore) {
+          publicationsByCampaign[campaignId] = Object.freeze([]);
+        }
+      }
+      return internals.deepFreeze({ activation: internals.deepClone(storeSnapshot), publicationsByCampaign: publicationsByCampaign });
+    }
+
+    return Object.freeze({
+      activatePublication: activatePublication,
+      deactivatePublication: deactivatePublication,
+      rollbackPublication: rollbackPublication,
+      getActiveReference: getActiveReference,
+      resolveActivePublication: resolveActivePublication,
+      listHistory: listHistory,
+      snapshot: snapshot
+    });
+  }
+
+  internals.createActivationService = createActivationService;
+})();
+
+;
+/* ---- js/publication/activation/activation-api.js ---- */
+/* CRIOS Publication Activation - public API */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createActivationService !== 'function') {
+    throw new Error('CRIOS Publication Activation: service must be loaded before API.');
+  }
+
+  var api = internals.deepFreeze({
+    version: '1.0.0',
+    constants: internals.constants,
+    createInMemoryActivationStore: internals.createInMemoryActivationStore,
+    createActivationService: internals.createActivationService,
+    isActivePublicationReference: internals.isActivePublicationReference,
+    isActivationResult: internals.isActivationResult
+  });
+
+  window.CRIOS_PUBLICATION_ACTIVATION = api;
+  try { delete window.CRIOS_PUBLICATION_ACTIVATION_INTERNAL; } catch (ignore) {}
+})();
+
+;
+/* ---- js/publication/persistence/persistence-model.js ---- */
+/* CRIOS Publication Persistence - model and validation */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL || {};
+  root.internals = root.internals || {};
+  var internals = root.internals;
+
+  var STATUS = Object.freeze({
+    READY: 'READY', EMPTY: 'EMPTY', DEGRADED: 'DEGRADED', CORRUPTED: 'CORRUPTED',
+    UNAVAILABLE: 'UNAVAILABLE', UNSUPPORTED_SCHEMA: 'UNSUPPORTED_SCHEMA'
+  });
+  var ERROR_CODES = Object.freeze({
+    PERSISTENCE_UNAVAILABLE: 'PERSISTENCE_UNAVAILABLE',
+    PERSISTENCE_READ_FAILED: 'PERSISTENCE_READ_FAILED',
+    PERSISTENCE_WRITE_FAILED: 'PERSISTENCE_WRITE_FAILED',
+    PERSISTENCE_CLEAR_FAILED: 'PERSISTENCE_CLEAR_FAILED',
+    PERSISTENCE_CORRUPTED: 'PERSISTENCE_CORRUPTED',
+    PERSISTENCE_SCHEMA_UNSUPPORTED: 'PERSISTENCE_SCHEMA_UNSUPPORTED',
+    PERSISTENCE_CONFLICT: 'PERSISTENCE_CONFLICT',
+    PERSISTENCE_QUOTA_EXCEEDED: 'PERSISTENCE_QUOTA_EXCEEDED',
+    PERSISTENCE_SIZE_EXCEEDED: 'PERSISTENCE_SIZE_EXCEEDED',
+    PERSISTENCE_INCONSISTENT: 'PERSISTENCE_INCONSISTENT',
+    PERSISTENCE_VERIFICATION_FAILED: 'PERSISTENCE_VERIFICATION_FAILED'
+  });
+  var CONSTANTS = Object.freeze({
+    STORAGE_KEY: 'crios.publication.persistence.v1',
+    SCHEMA_VERSION: 1,
+    MAX_BYTES: 3500000,
+    status: STATUS,
+    errorCodes: ERROR_CODES
+  });
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  }
+
+  function cloneStrict(value, seen, path) {
+    var type = typeof value;
+    if (value === null || type === 'string' || type === 'boolean') return value;
+    if (type === 'number') {
+      if (!Number.isFinite(value)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Non-finite number at ' + path + '.');
+      return value;
+    }
+    if (type === 'undefined' || type === 'function' || type === 'symbol' || type === 'bigint') {
+      throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Unsupported value at ' + path + '.');
+    }
+    if (value && typeof value.nodeType === 'number') {
+      throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'DOM values are not persistable.');
+    }
+    if (seen.has(value)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Circular value at ' + path + '.');
+    seen.add(value);
+    if (Array.isArray(value)) {
+      var arrayCopy = value.map(function(item, index){ return cloneStrict(item, seen, path + '[' + index + ']'); });
+      seen.delete(value);
+      return arrayCopy;
+    }
+    if (!isPlainObject(value)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Only plain objects are persistable.');
+    var copy = {};
+    Object.keys(value).forEach(function(key){ copy[key] = cloneStrict(value[key], seen, path + '.' + key); });
+    seen.delete(value);
+    return copy;
+  }
+
+  function deepClone(value) { return cloneStrict(value, new Set(), '$'); }
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function(key){ deepFreeze(value[key]); });
+    return Object.freeze(value);
+  }
+  function frozenCopy(value) { return value == null ? value : deepFreeze(deepClone(value)); }
+  function createError(code, message, metadata) {
+    var error = new Error(String(message || code));
+    error.code = code;
+    error.metadata = metadata == null ? null : frozenCopy(metadata);
+    return error;
+  }
+  function errorPayload(error) {
+    return deepFreeze({
+      code: String(error && error.code || ERROR_CODES.PERSISTENCE_INCONSISTENT),
+      message: String(error && error.message || 'Persistence error.'),
+      metadata: error && error.metadata ? deepClone(error.metadata) : null
+    });
+  }
+  function emptyDocument(schemaVersion) {
+    return deepFreeze({
+      schemaVersion: Number(schemaVersion), stateRevision: 0, updatedAt: null,
+      publications: [], publicationRecords: [], activeReferences: [], activationRecords: []
+    });
+  }
+  function exactKeys(value, keys) {
+    if (!isPlainObject(value)) return false;
+    var actual = Object.keys(value).sort();
+    var expected = keys.slice().sort();
+    return actual.length === expected.length && actual.every(function(key, index){ return key === expected[index]; });
+  }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function validIso(value) { return value === null || (nonEmpty(value) && !Number.isNaN(Date.parse(value))); }
+  function validPublication(value) {
+    return exactKeys(value, ['campaignId','publicationId','version','schemaVersion','contentHash','content']) &&
+      nonEmpty(value.campaignId) && nonEmpty(value.publicationId) && Number.isInteger(value.version) && value.version > 0 &&
+      nonEmpty(value.schemaVersion) && nonEmpty(value.contentHash) && isPlainObject(value.content);
+  }
+  function validPublicationRecord(value) {
+    return exactKeys(value, ['publicationId','campaignId','version','schemaVersion','contentHash','sourceDraftRevision','createdAt','status']) &&
+      nonEmpty(value.publicationId) && nonEmpty(value.campaignId) && Number.isInteger(value.version) && value.version > 0 &&
+      nonEmpty(value.schemaVersion) && nonEmpty(value.contentHash) && validIso(value.createdAt) && value.createdAt !== null;
+  }
+  function validReference(value) {
+    return exactKeys(value, ['campaignId','publicationId','version','contentHash','activatedAt']) &&
+      nonEmpty(value.campaignId) && nonEmpty(value.publicationId) && Number.isInteger(value.version) && value.version > 0 &&
+      nonEmpty(value.contentHash) && validIso(value.activatedAt) && value.activatedAt !== null;
+  }
+  function validActivationRecord(value) {
+    return exactKeys(value, ['activationId','action','campaignId','previousPublicationId','nextPublicationId','occurredAt']) &&
+      nonEmpty(value.activationId) && ['ACTIVATE','DEACTIVATE','ROLLBACK'].indexOf(value.action) >= 0 && nonEmpty(value.campaignId) &&
+      (value.previousPublicationId === null || nonEmpty(value.previousPublicationId)) &&
+      (value.nextPublicationId === null || nonEmpty(value.nextPublicationId)) && validIso(value.occurredAt) && value.occurredAt !== null;
+  }
+
+  function validateDocument(value, expectedSchemaVersion) {
+    if (!exactKeys(value, ['schemaVersion','stateRevision','updatedAt','publications','publicationRecords','activeReferences','activationRecords'])) {
+      throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Persistence document shape is invalid.');
+    }
+    if (value.schemaVersion !== expectedSchemaVersion) {
+      throw createError(ERROR_CODES.PERSISTENCE_SCHEMA_UNSUPPORTED, 'Persistence schema is unsupported.', { observed: value.schemaVersion, expected: expectedSchemaVersion });
+    }
+    if (!Number.isInteger(value.stateRevision) || value.stateRevision < 0 || !validIso(value.updatedAt)) {
+      throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Persistence metadata is invalid.');
+    }
+    if (![value.publications,value.publicationRecords,value.activeReferences,value.activationRecords].every(Array.isArray)) {
+      throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Persistence collections must be arrays.');
+    }
+
+    var publications = new Map();
+    var versions = new Set();
+    value.publications.forEach(function(publication){
+      if (!validPublication(publication)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'PublishedCampaign is invalid.');
+      if (publications.has(publication.publicationId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Duplicate publicationId.');
+      var versionKey = publication.campaignId + '\u0000' + publication.version;
+      if (versions.has(versionKey)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Duplicate campaign version.');
+      publications.set(publication.publicationId, publication); versions.add(versionKey);
+    });
+    var records = new Map();
+    value.publicationRecords.forEach(function(record){
+      if (!validPublicationRecord(record) || records.has(record.publicationId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'PublicationRecord is invalid or duplicated.');
+      records.set(record.publicationId, record);
+    });
+    if (publications.size !== records.size) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Publication and record counts differ.');
+    publications.forEach(function(publication, id){
+      var record = records.get(id);
+      if (!record || ['campaignId','version','schemaVersion','contentHash'].some(function(key){ return record[key] !== publication[key]; })) {
+        throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Publication and record are inconsistent.');
+      }
+    });
+    var referenceCampaigns = new Set();
+    value.activeReferences.forEach(function(reference){
+      if (!validReference(reference) || referenceCampaigns.has(reference.campaignId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Active reference is invalid or duplicated.');
+      var publication = publications.get(reference.publicationId);
+      if (!publication || publication.campaignId !== reference.campaignId || publication.version !== reference.version || publication.contentHash !== reference.contentHash) {
+        throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Active reference does not resolve to its publication.');
+      }
+      referenceCampaigns.add(reference.campaignId);
+    });
+    var activationIds = new Set();
+    var previousTime = '';
+    value.activationRecords.forEach(function(record){
+      if (!validActivationRecord(record) || activationIds.has(record.activationId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'ActivationRecord is invalid or duplicated.');
+      if (record.previousPublicationId !== null && (!publications.has(record.previousPublicationId) || publications.get(record.previousPublicationId).campaignId !== record.campaignId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Activation previous publication is missing or belongs to another campaign.');
+      if (record.nextPublicationId !== null && (!publications.has(record.nextPublicationId) || publications.get(record.nextPublicationId).campaignId !== record.campaignId)) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Activation next publication is missing or belongs to another campaign.');
+      if (previousTime && record.occurredAt < previousTime) throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Activation history is not ordered.');
+      previousTime = record.occurredAt; activationIds.add(record.activationId);
+    });
+    return true;
+  }
+
+  function isPersistenceDocument(value) {
+    try { validateDocument(value, CONSTANTS.SCHEMA_VERSION); return true; } catch (error) { return false; }
+  }
+  function serialize(value) {
+    var copy = deepClone(value);
+    var json;
+    try { json = JSON.stringify(copy); } catch (error) { throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Value cannot be serialized.'); }
+    if (typeof json !== 'string') throw createError(ERROR_CODES.PERSISTENCE_INCONSISTENT, 'Value cannot be serialized.');
+    return json;
+  }
+  function calculateSerializedSize(value) {
+    var json = serialize(value);
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(json).byteLength;
+    return encodeURIComponent(json).replace(/%[0-9A-F]{2}|./g, 'x').length;
+  }
+
+  internals.constants = CONSTANTS;
+  internals.deepClone = deepClone;
+  internals.deepFreeze = deepFreeze;
+  internals.frozenCopy = frozenCopy;
+  internals.createError = createError;
+  internals.errorPayload = errorPayload;
+  internals.emptyDocument = emptyDocument;
+  internals.validateDocument = validateDocument;
+  internals.isPersistenceDocument = isPersistenceDocument;
+  internals.serialize = serialize;
+  internals.calculateSerializedSize = calculateSerializedSize;
+  window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL = root;
+})();
+
+;
+/* ---- js/publication/persistence/persistence-storage-adapter.js ---- */
+/* CRIOS Publication Persistence - single-key storage adapter */
+(function(){
+  'use strict';
+
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.validateDocument !== 'function') throw new Error('Persistence model must load before storage adapter.');
+  var C = internals.constants;
+  var E = C.errorCodes;
+  var S = C.status;
+
+  function createStorageAdapter(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var storage = Object.prototype.hasOwnProperty.call(opts, 'storage') ? opts.storage : window.localStorage;
+    var key = typeof opts.key === 'string' && opts.key ? opts.key : C.STORAGE_KEY;
+    var schemaVersion = Number.isInteger(opts.schemaVersion) ? opts.schemaVersion : C.SCHEMA_VERSION;
+    var maxBytes = Number.isInteger(opts.maxBytes) && opts.maxBytes >= 0 ? opts.maxBytes : C.MAX_BYTES;
+    var clock = typeof opts.clock === 'function' ? opts.clock : function(){ return new Date().toISOString(); };
+    var lastStatus = S.EMPTY;
+    var lastError = null;
+
+    function ensureStorage() {
+      if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+        throw internals.createError(E.PERSISTENCE_UNAVAILABLE, 'Configured storage is unavailable.');
+      }
+    }
+    function rawRead() {
+      ensureStorage();
+      try { return storage.getItem(key); }
+      catch (error) { throw internals.createError(E.PERSISTENCE_READ_FAILED, 'Failed to read persistence storage.', { message: String(error && error.message || error) }); }
+    }
+    function parse(raw) {
+      var documentValue;
+      try { documentValue = JSON.parse(raw); }
+      catch (error) { throw internals.createError(E.PERSISTENCE_CORRUPTED, 'Persisted JSON is corrupted.'); }
+      try { internals.validateDocument(documentValue, schemaVersion); }
+      catch (errorValidation) {
+        if (errorValidation.code === E.PERSISTENCE_SCHEMA_UNSUPPORTED) throw errorValidation;
+        throw internals.createError(E.PERSISTENCE_CORRUPTED, 'Persisted document is inconsistent.', { cause: errorValidation.code });
+      }
+      return documentValue;
+    }
+    function read() {
+      try {
+        var raw = rawRead();
+        if (raw === null) { lastStatus = S.EMPTY; lastError = null; return internals.emptyDocument(schemaVersion); }
+        var documentValue = parse(raw);
+        lastStatus = S.READY; lastError = null;
+        return internals.frozenCopy(documentValue);
+      } catch (error) {
+        lastError = internals.errorPayload(error);
+        lastStatus = error.code === E.PERSISTENCE_SCHEMA_UNSUPPORTED ? S.UNSUPPORTED_SCHEMA :
+          error.code === E.PERSISTENCE_CORRUPTED ? S.CORRUPTED : S.UNAVAILABLE;
+        throw error;
+      }
+    }
+    function transact(mutator) {
+      if (typeof mutator !== 'function') throw internals.createError(E.PERSISTENCE_INCONSISTENT, 'Transaction mutator is required.');
+      var current = read();
+      var observedRevision = current.stateRevision;
+      var working = internals.deepClone(current);
+      var mutated = mutator(working);
+      var candidate = mutated === undefined ? working : mutated;
+      internals.validateDocument(candidate, schemaVersion);
+      var confirmRaw = rawRead();
+      var confirmRevision = confirmRaw === null ? 0 : parse(confirmRaw).stateRevision;
+      if (confirmRevision !== observedRevision) throw internals.createError(E.PERSISTENCE_CONFLICT, 'Persistence revision changed during transaction.');
+      candidate.stateRevision = observedRevision + 1;
+      candidate.updatedAt = String(clock());
+      internals.validateDocument(candidate, schemaVersion);
+      var serialized = internals.serialize(candidate);
+      var bytes = internals.calculateSerializedSize(candidate);
+      if (bytes > maxBytes) throw internals.createError(E.PERSISTENCE_SIZE_EXCEEDED, 'Persistence document exceeds maximum size.', { bytes: bytes, maxBytes: maxBytes });
+      try { storage.setItem(key, serialized); }
+      catch (writeError) {
+        var quota = writeError && (writeError.name === 'QuotaExceededError' || writeError.code === 22 || writeError.code === 1014);
+        throw internals.createError(quota ? E.PERSISTENCE_QUOTA_EXCEEDED : E.PERSISTENCE_WRITE_FAILED, 'Failed to write persistence storage.');
+      }
+      var verifiedRaw = rawRead();
+      if (verifiedRaw === null) throw internals.createError(E.PERSISTENCE_VERIFICATION_FAILED, 'Persisted document disappeared after write.');
+      var verified;
+      try { verified = parse(verifiedRaw); }
+      catch (verifyError) { throw internals.createError(E.PERSISTENCE_VERIFICATION_FAILED, 'Persisted document failed verification.'); }
+      if (verified.stateRevision !== candidate.stateRevision || internals.serialize(verified) !== serialized) {
+        throw internals.createError(E.PERSISTENCE_VERIFICATION_FAILED, 'Persisted document differs from transaction result.');
+      }
+      lastStatus = S.READY; lastError = null;
+      return internals.frozenCopy(verified);
+    }
+    function clear() {
+      try { ensureStorage(); storage.removeItem(key); lastStatus = S.EMPTY; lastError = null; return internals.deepFreeze({ success: true, error: null }); }
+      catch (error) {
+        var wrapped = internals.createError(E.PERSISTENCE_CLEAR_FAILED, 'Failed to clear persistence storage.');
+        lastError = internals.errorPayload(wrapped); lastStatus = S.UNAVAILABLE;
+        return internals.deepFreeze({ success: false, error: lastError });
+      }
+    }
+    function exportDocument() { return internals.frozenCopy(read()); }
+    function getStatus() {
+      var documentValue = null;
+      try { documentValue = read(); } catch (ignore) {}
+      return internals.deepFreeze({
+        status: lastStatus, storageKey: key, schemaVersion: schemaVersion,
+        stateRevision: documentValue ? documentValue.stateRevision : 0,
+        updatedAt: documentValue ? documentValue.updatedAt : null,
+        serializedBytes: documentValue ? internals.calculateSerializedSize(documentValue) : 0,
+        error: lastError
+      });
+    }
+    return Object.freeze({ read: read, transact: transact, clear: clear, exportDocument: exportDocument, getStatus: getStatus });
+  }
+
+  internals.createStorageAdapter = createStorageAdapter;
+})();
+
+;
+/* ---- js/publication/persistence/persistent-publication-store.js ---- */
+/* CRIOS Publication Persistence - publication store */
+(function(){
+  'use strict';
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createStorageAdapter !== 'function') throw new Error('Storage adapter must load before publication store.');
+  var E = internals.constants.errorCodes;
+
+  function createPersistentPublicationStore(options) {
+    var adapter = options && options.adapter;
+    if (!adapter || typeof adapter.transact !== 'function') throw internals.createError(E.PERSISTENCE_UNAVAILABLE, 'Persistence adapter is required.');
+
+    function commit(publication, record) {
+      var publicationCopy = internals.deepClone(publication);
+      var recordCopy = internals.deepClone(record);
+      adapter.transact(function(documentValue){
+        documentValue.publications.push(publicationCopy);
+        documentValue.publicationRecords.push(recordCopy);
+      });
+      return internals.deepFreeze({ publication: internals.deepClone(publicationCopy), record: internals.deepClone(recordCopy) });
+    }
+    function getPublication(publicationId) {
+      var key = String(publicationId || '').trim();
+      var found = adapter.read().publications.find(function(item){ return item.publicationId === key; });
+      return found ? internals.frozenCopy(found) : null;
+    }
+    function getRecord(publicationId) {
+      var key = String(publicationId || '').trim();
+      var found = adapter.read().publicationRecords.find(function(item){ return item.publicationId === key; });
+      return found ? internals.frozenCopy(found) : null;
+    }
+    function listPublications(campaignId) {
+      var key = String(campaignId || '').trim();
+      return internals.frozenCopy(adapter.read().publications.filter(function(item){ return item.campaignId === key; }).sort(function(a,b){ return a.version-b.version; }));
+    }
+    function listRecords(campaignId) {
+      var key = String(campaignId || '').trim();
+      return internals.frozenCopy(adapter.read().publicationRecords.filter(function(item){ return item.campaignId === key; }).sort(function(a,b){ return a.version-b.version; }));
+    }
+    function getNextVersion(campaignId) {
+      var key = String(campaignId || '').trim();
+      if (!key) throw internals.createError(E.PERSISTENCE_INCONSISTENT, 'campaignId is required for getNextVersion.');
+      var max = 0;
+      adapter.read().publications.forEach(function(item){ if (item.campaignId === key && item.version > max) max = item.version; });
+      return max + 1;
+    }
+    function snapshot() {
+      var documentValue = adapter.read();
+      var versions = {};
+      documentValue.publications.forEach(function(item){
+        versions[item.campaignId] = versions[item.campaignId] || [];
+        versions[item.campaignId].push(item.version);
+      });
+      Object.keys(versions).forEach(function(key){ versions[key].sort(function(a,b){return a-b;}); });
+      return internals.deepFreeze({
+        publications: internals.deepClone(documentValue.publications),
+        records: internals.deepClone(documentValue.publicationRecords),
+        versionsByCampaign: versions
+      });
+    }
+    return Object.freeze({ commit:commit,getPublication:getPublication,getRecord:getRecord,listPublications:listPublications,listRecords:listRecords,getNextVersion:getNextVersion,snapshot:snapshot });
+  }
+  internals.createPersistentPublicationStore = createPersistentPublicationStore;
+})();
+
+;
+/* ---- js/publication/persistence/persistent-activation-store.js ---- */
+/* CRIOS Publication Persistence - activation store */
+(function(){
+  'use strict';
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createPersistentPublicationStore !== 'function') throw new Error('Publication store must load before activation store.');
+  var E = internals.constants.errorCodes;
+
+  function createPersistentActivationStore(options) {
+    var adapter = options && options.adapter;
+    if (!adapter || typeof adapter.transact !== 'function') throw internals.createError(E.PERSISTENCE_UNAVAILABLE, 'Persistence adapter is required.');
+    function activeFrom(documentValue, campaignId) {
+      return documentValue.activeReferences.find(function(item){ return item.campaignId === campaignId; }) || null;
+    }
+    function commit(reference, record, options) {
+      var opts = options && typeof options === 'object' ? options : {};
+      var referenceCopy = reference === null ? null : internals.deepClone(reference);
+      var recordCopy = internals.deepClone(record);
+      adapter.transact(function(documentValue){
+        var current = activeFrom(documentValue, recordCopy.campaignId);
+        var currentId = current ? current.publicationId : null;
+        if (recordCopy.previousPublicationId !== currentId) throw internals.createError(E.PERSISTENCE_CONFLICT, 'Activation previous state is inconsistent.');
+        if (Object.prototype.hasOwnProperty.call(opts, 'expectedActivePublicationId')) {
+          var expected = opts.expectedActivePublicationId == null ? null : String(opts.expectedActivePublicationId).trim();
+          if (expected !== currentId) throw internals.createError(E.PERSISTENCE_CONFLICT, 'Expected active publication does not match.');
+        }
+        if (referenceCopy === null) {
+          if (recordCopy.action !== 'DEACTIVATE' || recordCopy.nextPublicationId !== null) throw internals.createError(E.PERSISTENCE_INCONSISTENT, 'Null reference requires DEACTIVATE.');
+        } else if (referenceCopy.campaignId !== recordCopy.campaignId || referenceCopy.publicationId !== recordCopy.nextPublicationId) {
+          throw internals.createError(E.PERSISTENCE_INCONSISTENT, 'Activation reference and record differ.');
+        }
+        documentValue.activeReferences = documentValue.activeReferences.filter(function(item){ return item.campaignId !== recordCopy.campaignId; });
+        if (referenceCopy !== null) documentValue.activeReferences.push(referenceCopy);
+        documentValue.activationRecords.push(recordCopy);
+      });
+      return internals.deepFreeze({ reference: referenceCopy === null ? null : internals.deepClone(referenceCopy), record: internals.deepClone(recordCopy) });
+    }
+    function getActiveReference(campaignId) {
+      var found = activeFrom(adapter.read(), String(campaignId || '').trim());
+      return found ? internals.frozenCopy(found) : null;
+    }
+    function listHistory(campaignId) {
+      var key = String(campaignId || '').trim();
+      return internals.frozenCopy(adapter.read().activationRecords.filter(function(item){ return item.campaignId === key; }));
+    }
+    function snapshot() {
+      var documentValue = adapter.read();
+      return internals.deepFreeze({ activeReferences: internals.deepClone(documentValue.activeReferences), history: internals.deepClone(documentValue.activationRecords) });
+    }
+    return Object.freeze({ commit:commit,getActiveReference:getActiveReference,listHistory:listHistory,snapshot:snapshot });
+  }
+  internals.createPersistentActivationStore = createPersistentActivationStore;
+})();
+
+;
+/* ---- js/publication/persistence/persistence-coordinator.js ---- */
+/* CRIOS Publication Persistence - coordinator */
+(function(){
+  'use strict';
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createPersistentActivationStore !== 'function') throw new Error('Persistent stores must load before coordinator.');
+
+  function createPersistenceCoordinator(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var adapter = opts.adapter || internals.createStorageAdapter(opts);
+    var publicationStore = internals.createPersistentPublicationStore({ adapter: adapter });
+    var activationStore = internals.createPersistentActivationStore({ adapter: adapter });
+    function getStatus() {
+      var base = adapter.getStatus();
+      var documentValue = null;
+      try { documentValue = adapter.read(); } catch (ignore) {}
+      return internals.deepFreeze({
+        status: base.status, storageKey: base.storageKey, schemaVersion: base.schemaVersion,
+        stateRevision: base.stateRevision, updatedAt: base.updatedAt, serializedBytes: base.serializedBytes,
+        publicationCount: documentValue ? documentValue.publications.length : 0,
+        publicationRecordCount: documentValue ? documentValue.publicationRecords.length : 0,
+        activeReferenceCount: documentValue ? documentValue.activeReferences.length : 0,
+        activationRecordCount: documentValue ? documentValue.activationRecords.length : 0,
+        error: base.error
+      });
+    }
+    function exportDocument() { return adapter.exportDocument(); }
+    function clear() { return adapter.clear(); }
+    return Object.freeze({ publicationStore:publicationStore,activationStore:activationStore,getStatus:getStatus,exportDocument:exportDocument,clear:clear });
+  }
+  internals.createPersistenceCoordinator = createPersistenceCoordinator;
+})();
+
+;
+/* ---- js/publication/persistence/persistence-api.js ---- */
+/* CRIOS Publication Persistence - public API */
+(function(){
+  'use strict';
+  var root = window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL;
+  var internals = root && root.internals;
+  if (!internals || typeof internals.createPersistenceCoordinator !== 'function') throw new Error('Persistence coordinator must load before API.');
+  window.CRIOS_PUBLICATION_PERSISTENCE = internals.deepFreeze({
+    version:'1.0.0',constants:internals.constants,
+    createStorageAdapter:internals.createStorageAdapter,
+    createPersistentPublicationStore:internals.createPersistentPublicationStore,
+    createPersistentActivationStore:internals.createPersistentActivationStore,
+    createPersistenceCoordinator:internals.createPersistenceCoordinator,
+    isPersistenceDocument:internals.isPersistenceDocument,
+    calculateSerializedSize:internals.calculateSerializedSize
+  });
+  try { delete window.CRIOS_PUBLICATION_PERSISTENCE_INTERNAL; } catch (ignore) {}
+})();
+
+;
+/* ---- js/runtime/missions/published-mission-spec.js ---- */
+/* CRIOS Runtime Missions - PublishedMissionSpec model */
+(function(){
+  'use strict';
+
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__ = window.__CRIOS_RUNTIME_MISSION_INTERNAL__ || {};
+  var DANGEROUS_KEYS = Object.freeze({ '__proto__': true, prototype: true, constructor: true });
+  var ROOT_KEYS = Object.freeze(['handlerId', 'handlerVersion', 'missionId', 'payload']);
+
+  var ERROR_CODES = Object.freeze({
+    MISSION_SPEC_INVALID: 'MISSION_SPEC_INVALID',
+    MISSION_HANDLER_ID_MISSING: 'MISSION_HANDLER_ID_MISSING',
+    MISSION_HANDLER_VERSION_MISSING: 'MISSION_HANDLER_VERSION_MISSING',
+    MISSION_HANDLER_NOT_FOUND: 'MISSION_HANDLER_NOT_FOUND',
+    MISSION_HANDLER_VERSION_UNSUPPORTED: 'MISSION_HANDLER_VERSION_UNSUPPORTED',
+    MISSION_HANDLER_DUPLICATE: 'MISSION_HANDLER_DUPLICATE',
+    MISSION_HANDLER_REPLACEMENT_FORBIDDEN: 'MISSION_HANDLER_REPLACEMENT_FORBIDDEN',
+    MISSION_PAYLOAD_INVALID: 'MISSION_PAYLOAD_INVALID',
+    MISSION_PAYLOAD_INCOMPLETE: 'MISSION_PAYLOAD_INCOMPLETE',
+    MISSION_MATERIALIZATION_FAILED: 'MISSION_MATERIALIZATION_FAILED',
+    MATERIALIZED_MISSION_INVALID: 'MATERIALIZED_MISSION_INVALID',
+    NONDETERMINISTIC_GENERATION_UNDECLARED: 'NONDETERMINISTIC_GENERATION_UNDECLARED',
+    LEGACY_CONTENT_MIX_FORBIDDEN: 'LEGACY_CONTENT_MIX_FORBIDDEN'
+  });
+
+  var CONSTANTS = {
+    VERSION: '1.0.0',
+    DEFAULT_HANDLER_ID: 'crios.geometry.declarative-area',
+    DEFAULT_HANDLER_VERSION: '1.0.0',
+    RNG_POLICY: 'SEEDED_SEQUENCE_V1',
+    astTypes: Object.freeze(['number', 'variable', 'add', 'subtract', 'multiply', 'divide']),
+    scenePrimitives: Object.freeze(['rect', 'circle', 'polygon', 'line', 'text']),
+    severities: Object.freeze({ ERROR: 'ERROR', WARNING: 'WARNING' }),
+    limits: Object.freeze({ AST_MAX_DEPTH: 32, AST_MAX_NODES: 256, TEMPLATE_MAX_LENGTH: 4000, SCENE_MAX_PRIMITIVES: 64 }),
+    errorCodes: ERROR_CODES
+  };
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  }
+
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function(key){ deepFreeze(value[key]); });
+    return Object.freeze(value);
+  }
+
+  function issue(code, path, message) {
+    return deepFreeze({ code: code, severity: 'ERROR', path: path, message: message });
+  }
+
+  function result(issues) {
+    var copy = issues.slice();
+    return deepFreeze({ valid: copy.length === 0, issues: copy });
+  }
+
+  function exactKeys(value, expected) {
+    if (!isPlainObject(value)) return false;
+    var actual = Object.keys(value).sort();
+    var sortedExpected = expected.slice().sort();
+    return actual.length === sortedExpected.length && actual.every(function(key, index){ return key === sortedExpected[index]; });
+  }
+
+  function inspectSerializable(value, path, seen, issues) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path, 'Numbers must be finite.'));
+      return;
+    }
+    if (typeof value !== 'object') {
+      issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path, 'Value is not serializable.'));
+      return;
+    }
+    if (typeof Node !== 'undefined' && value instanceof Node) {
+      issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path, 'DOM nodes are forbidden.'));
+      return;
+    }
+    if (seen.indexOf(value) >= 0) {
+      issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path, 'Circular references are forbidden.'));
+      return;
+    }
+    if (!Array.isArray(value) && !isPlainObject(value)) {
+      issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path, 'Custom prototypes are forbidden.'));
+      return;
+    }
+    seen.push(value);
+    Object.keys(value).forEach(function(key){
+      var descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (DANGEROUS_KEYS[key]) issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path + '.' + key, 'Dangerous key is forbidden.'));
+      if (!descriptor || typeof descriptor.get === 'function' || typeof descriptor.set === 'function') {
+        issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, path + '.' + key, 'Accessor properties are forbidden.'));
+      } else {
+        inspectSerializable(descriptor.value, path + (Array.isArray(value) ? '[' + key + ']' : '.' + key), seen, issues);
+      }
+    });
+    seen.pop();
+  }
+
+  function cloneStrict(value, seen) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return value;
+    if (seen.indexOf(value) >= 0) throw new Error('Circular value.');
+    seen.push(value);
+    var output = Array.isArray(value) ? [] : {};
+    Object.keys(value).forEach(function(key){ output[key] = cloneStrict(value[key], seen); });
+    seen.pop();
+    return output;
+  }
+
+  function validatePublishedMissionSpec(input) {
+    var issues = [];
+    if (!isPlainObject(input)) return result([issue(ERROR_CODES.MISSION_SPEC_INVALID, '$', 'Spec must be a plain object.')]);
+    inspectSerializable(input, '$', [], issues);
+    if (issues.length) return result(issues);
+    if (!exactKeys(input, ROOT_KEYS)) issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, '$', 'Spec root keys must be exact.'));
+    if (typeof input.missionId !== 'string' || !input.missionId.trim()) issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, '$.missionId', 'missionId is required.'));
+    if (typeof input.handlerId !== 'string' || !input.handlerId.trim()) issues.push(issue(ERROR_CODES.MISSION_HANDLER_ID_MISSING, '$.handlerId', 'handlerId is required.'));
+    if (typeof input.handlerVersion !== 'string' || !input.handlerVersion.trim()) {
+      issues.push(issue(ERROR_CODES.MISSION_HANDLER_VERSION_MISSING, '$.handlerVersion', 'handlerVersion is required.'));
+    } else if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(input.handlerVersion)) {
+      issues.push(issue(ERROR_CODES.MISSION_SPEC_INVALID, '$.handlerVersion', 'handlerVersion must be exact semantic version.'));
+    }
+    if (!isPlainObject(input.payload)) issues.push(issue(ERROR_CODES.MISSION_PAYLOAD_INVALID, '$.payload', 'payload must be a plain object.'));
+    return result(issues);
+  }
+
+  function createPublishedMissionSpec(input) {
+    var validation = validatePublishedMissionSpec(input);
+    if (!validation.valid) return deepFreeze({ success: false, spec: null, error: validation.issues[0], validation: validation });
+    var spec = deepFreeze(cloneStrict(input, []));
+    return deepFreeze({ success: true, spec: spec, error: null, validation: validation });
+  }
+
+  function isPublishedMissionSpec(value) { return validatePublishedMissionSpec(value).valid && Object.isFrozen(value); }
+
+  internal.constants = deepFreeze(CONSTANTS);
+  internal.isPlainObject = isPlainObject;
+  internal.exactKeys = exactKeys;
+  internal.deepFreeze = deepFreeze;
+  internal.cloneStrict = cloneStrict;
+  internal.issue = issue;
+  internal.validationResult = result;
+  internal.createPublishedMissionSpec = createPublishedMissionSpec;
+  internal.validatePublishedMissionSpec = validatePublishedMissionSpec;
+  internal.isPublishedMissionSpec = isPublishedMissionSpec;
+})();
+
+;
+/* ---- js/runtime/missions/safe-expression.js ---- */
+/* CRIOS Runtime Missions - closed numeric AST */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal) throw new Error('PublishedMissionSpec model must load first.');
+  var limits = internal.constants.limits;
+
+  function expressionError(code, message, path) {
+    var error = new Error(message);
+    error.code = code;
+    error.path = path || '$';
+    return error;
+  }
+
+  function walk(node, environment, state, depth, path) {
+    if (depth > limits.AST_MAX_DEPTH) throw expressionError('EXPRESSION_DEPTH_EXCEEDED', 'Expression depth exceeded.', path);
+    state.nodes += 1;
+    if (state.nodes > limits.AST_MAX_NODES) throw expressionError('EXPRESSION_NODE_LIMIT_EXCEEDED', 'Expression node limit exceeded.', path);
+    if (!internal.isPlainObject(node) || typeof node.type !== 'string') throw expressionError('EXPRESSION_INVALID', 'Expression node is invalid.', path);
+    if (node.type === 'number') {
+      if (!internal.exactKeys(node, ['type', 'value']) || !Number.isFinite(node.value)) throw expressionError('EXPRESSION_INVALID', 'Number node is invalid.', path);
+      return node.value;
+    }
+    if (node.type === 'variable') {
+      if (!internal.exactKeys(node, ['name', 'type']) || typeof node.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(node.name)) throw expressionError('EXPRESSION_INVALID', 'Variable node is invalid.', path);
+      if (!Object.prototype.hasOwnProperty.call(environment, node.name)) throw expressionError('EXPRESSION_VARIABLE_MISSING', 'Expression variable is missing: ' + node.name + '.', path);
+      if (!Number.isFinite(environment[node.name])) throw expressionError('EXPRESSION_RESULT_NON_FINITE', 'Expression variable is not finite.', path);
+      return environment[node.name];
+    }
+    if (['add', 'subtract', 'multiply', 'divide'].indexOf(node.type) < 0) throw expressionError('EXPRESSION_OPERATION_UNSUPPORTED', 'Expression operation is unsupported.', path);
+    if (!internal.exactKeys(node, ['left', 'right', 'type'])) throw expressionError('EXPRESSION_INVALID', 'Binary node keys are invalid.', path);
+    var left = walk(node.left, environment, state, depth + 1, path + '.left');
+    var right = walk(node.right, environment, state, depth + 1, path + '.right');
+    var value;
+    if (node.type === 'add') value = left + right;
+    if (node.type === 'subtract') value = left - right;
+    if (node.type === 'multiply') value = left * right;
+    if (node.type === 'divide') {
+      if (right === 0) throw expressionError('EXPRESSION_DIVISION_BY_ZERO', 'Division by zero.', path);
+      value = left / right;
+    }
+    if (!Number.isFinite(value)) throw expressionError('EXPRESSION_RESULT_NON_FINITE', 'Expression result is not finite.', path);
+    return value;
+  }
+
+  function evaluateExpression(ast, environment) {
+    if (!internal.isPlainObject(environment)) throw expressionError('EXPRESSION_ENVIRONMENT_INVALID', 'Expression environment must be a plain object.', '$environment');
+    return walk(ast, environment, { nodes: 0 }, 1, '$');
+  }
+
+  function validateExpression(ast, allowedNames) {
+    var environment = {};
+    (allowedNames || []).forEach(function(name){ environment[name] = 1; });
+    try { evaluateExpression(ast, environment); return internal.validationResult([]); }
+    catch (error) { return internal.validationResult([internal.issue('MISSION_PAYLOAD_INVALID', '$expression', error.message)]); }
+  }
+
+  internal.evaluateExpression = evaluateExpression;
+  internal.validateExpression = validateExpression;
+})();
+
+;
+/* ---- js/runtime/missions/mission-handler-registry.js ---- */
+/* CRIOS Runtime Missions - versioned handler registry */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal) throw new Error('PublishedMissionSpec model must load first.');
+  var E = internal.constants.errorCodes;
+
+  function registryError(code, message) { var error = new Error(message); error.code = code; return error; }
+  function handlerKey(id, version) { return String(id) + '@' + String(version); }
+  function validHandler(handler) {
+    return internal.isPlainObject(handler) && internal.exactKeys(handler, ['handlerId', 'handlerVersion', 'materialize', 'validateSpec']) &&
+      typeof handler.handlerId === 'string' && handler.handlerId.trim() &&
+      typeof handler.handlerVersion === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(handler.handlerVersion) &&
+      typeof handler.validateSpec === 'function' && typeof handler.materialize === 'function';
+  }
+
+  function createRuntimeMissionHandlerRegistry() {
+    var handlers = Object.create(null);
+    var sealed = false;
+    function register(handler) {
+      if (sealed) throw registryError(E.MISSION_HANDLER_REPLACEMENT_FORBIDDEN, 'Registry is sealed.');
+      if (!validHandler(handler)) throw registryError(E.MISSION_SPEC_INVALID, 'Handler contract is invalid.');
+      var key = handlerKey(handler.handlerId, handler.handlerVersion);
+      if (handlers[key]) throw registryError(handlers[key] === handler ? E.MISSION_HANDLER_DUPLICATE : E.MISSION_HANDLER_REPLACEMENT_FORBIDDEN, 'Handler identity is already registered.');
+      handlers[key] = internal.deepFreeze(handler);
+      return handlers[key];
+    }
+    function has(id, version) { return Boolean(handlers[handlerKey(id, version)]); }
+    function get(id, version) { return handlers[handlerKey(id, version)] || null; }
+    function list() {
+      return internal.deepFreeze(Object.keys(handlers).sort().map(function(key){
+        return { handlerId: handlers[key].handlerId, handlerVersion: handlers[key].handlerVersion };
+      }));
+    }
+    function seal() { sealed = true; return true; }
+    function isSealed() { return sealed; }
+    return Object.freeze({ register: register, has: has, get: get, list: list, seal: seal, isSealed: isSealed });
+  }
+  internal.createRuntimeMissionHandlerRegistry = createRuntimeMissionHandlerRegistry;
+})();
+
+;
+/* ---- js/runtime/missions/declarative-area-handler.js ---- */
+/* CRIOS Runtime Missions - declarative area handler */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal || typeof internal.evaluateExpression !== 'function') throw new Error('Safe expression module must load first.');
+  var C = internal.constants;
+  var E = C.errorCodes;
+  var PAYLOAD_KEYS = ['assessment', 'generation', 'metadata', 'presentation'];
+  var ROLES = Object.freeze(['primary', 'accent', 'danger', 'label', 'muted']);
+
+  function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function finite(value) { return typeof value === 'number' && Number.isFinite(value); }
+  function namesFrom(generation) {
+    var names = [];
+    (generation.variables || []).forEach(function(item){ names.push(item.name); });
+    (generation.constants || []).forEach(function(item){ names.push(item.name); });
+    (generation.derived || []).forEach(function(item){ names.push(item.name); });
+    return names;
+  }
+  function validateTemplate(template, allowedNames, path, issues) {
+    if (!nonEmpty(template) || template.length > C.limits.TEMPLATE_MAX_LENGTH || /[<>]/.test(template) || /\{\{\{|\}\}\}/.test(template)) {
+      add(issues, E.MISSION_PAYLOAD_INVALID, path, 'Template must be bounded plain text.'); return;
+    }
+    var residue = template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, function(match, name){
+      if (allowedNames.indexOf(name) < 0) add(issues, E.MISSION_PAYLOAD_INVALID, path, 'Unknown placeholder: ' + name + '.');
+      return '';
+    });
+    if (/[{}]/.test(residue)) add(issues, E.MISSION_PAYLOAD_INVALID, path, 'Template placeholder is malformed.');
+  }
+  function validateExpressionAt(ast, names, path, issues) {
+    var validation = internal.validateExpression(ast, names);
+    if (!validation.valid) add(issues, E.MISSION_PAYLOAD_INVALID, path, validation.issues[0].message);
+  }
+  function validateMetadata(value, issues) {
+    if (!internal.exactKeys(value, ['activity', 'classification', 'map', 'narrative', 'number', 'shortTitle', 'title'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.metadata', 'metadata keys are invalid.'); return; }
+    ['number', 'shortTitle', 'title'].forEach(function(key){ if (!nonEmpty(value[key])) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.' + key, key + ' is required.'); });
+    if (!internal.exactKeys(value.map, ['styleToken', 'subtitle', 'title']) || !nonEmpty(value.map.title) || !nonEmpty(value.map.subtitle) || !/^[a-z][a-z0-9-]*$/.test(value.map.styleToken || '')) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.map', 'map is invalid.');
+    if (!internal.exactKeys(value.classification, ['difficulty', 'level', 'subject', 'subtopic', 'topic']) || !finite(value.classification.difficulty)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.classification', 'classification is invalid.');
+    if (!internal.exactKeys(value.narrative, ['location', 'objective']) || !nonEmpty(value.narrative.location) || !nonEmpty(value.narrative.objective)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.narrative', 'narrative is invalid.');
+    if (!internal.exactKeys(value.activity, ['durationMinutes', 'tags', 'type']) || !nonEmpty(value.activity.type) || !finite(value.activity.durationMinutes) || value.activity.durationMinutes <= 0 || !Array.isArray(value.activity.tags) || value.activity.tags.some(function(tag){ return !nonEmpty(tag); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.activity', 'activity is invalid.');
+  }
+  function validateGeneration(value, issues) {
+    if (!internal.exactKeys(value, ['constants', 'derived', 'rngPolicy', 'variables'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.generation', 'generation keys are invalid.'); return []; }
+    if (value.rngPolicy !== C.RNG_POLICY) add(issues, E.NONDETERMINISTIC_GENERATION_UNDECLARED, '$.payload.generation.rngPolicy', 'Unsupported RNG policy.');
+    if (!Array.isArray(value.variables) || !Array.isArray(value.constants) || !Array.isArray(value.derived)) { add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation', 'Generation collections are required.'); return []; }
+    var names = [];
+    value.variables.forEach(function(variable, index){
+      if (!internal.exactKeys(variable, ['name', 'values']) || !nonEmpty(variable.name) || !Array.isArray(variable.values) || variable.values.length === 0 || variable.values.some(function(item){ return !finite(item); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.variables[' + index + ']', 'Variable is invalid.');
+      if (names.indexOf(variable.name) >= 0) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.variables[' + index + '].name', 'Variable name is duplicated.');
+      names.push(variable.name);
+    });
+    value.constants.forEach(function(constant, index){
+      if (!internal.exactKeys(constant, ['name', 'value']) || !nonEmpty(constant.name) || !finite(constant.value)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.constants[' + index + ']', 'Constant is invalid.');
+      if (names.indexOf(constant.name) >= 0) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.constants[' + index + '].name', 'Constant name is duplicated.');
+      names.push(constant.name);
+    });
+    value.derived.forEach(function(derived, index){
+      if (!internal.exactKeys(derived, ['expression', 'name']) || !nonEmpty(derived.name)) { add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.derived[' + index + ']', 'Derived value is invalid.'); return; }
+      if (names.indexOf(derived.name) >= 0) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.generation.derived[' + index + '].name', 'Derived name is duplicated.');
+      validateExpressionAt(derived.expression, names, '$.payload.generation.derived[' + index + '].expression', issues);
+      names.push(derived.name);
+    });
+    return names;
+  }
+  function validateAssessment(value, names, issues) {
+    if (!internal.exactKeys(value, ['answerExpression', 'alternativeOperands', 'operands', 'responseType', 'tolerance', 'unit'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.assessment', 'assessment keys are invalid.'); return; }
+    if (value.responseType !== 'NUMERIC_WITH_PROCEDURE' || !finite(value.tolerance) || value.tolerance < 0 || !nonEmpty(value.unit)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.assessment', 'assessment values are invalid.');
+    validateExpressionAt(value.answerExpression, names, '$.payload.assessment.answerExpression', issues);
+    if (!Array.isArray(value.operands) || value.operands.some(function(name){ return names.indexOf(name) < 0; })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.assessment.operands', 'Operand reference is invalid.');
+    if (!Array.isArray(value.alternativeOperands) || value.alternativeOperands.some(function(set){ return !Array.isArray(set) || set.some(function(name){ return names.indexOf(name) < 0; }); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.assessment.alternativeOperands', 'Alternative operand reference is invalid.');
+  }
+  function validateCoordinate(value, names, path, issues) { if (finite(value)) return; validateExpressionAt(value, names, path, issues); }
+  function validateScene(scene, names, issues) {
+    if (!internal.exactKeys(scene, ['height', 'primitives', 'width']) || !finite(scene.width) || !finite(scene.height) || !Array.isArray(scene.primitives) || scene.primitives.length > C.limits.SCENE_MAX_PRIMITIVES) { add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.presentation.scene', 'Scene is invalid.'); return; }
+    scene.primitives.forEach(function(primitive, index){
+      var path = '$.payload.presentation.scene.primitives[' + index + ']';
+      if (!internal.isPlainObject(primitive) || C.scenePrimitives.indexOf(primitive.type) < 0 || ROLES.indexOf(primitive.role) < 0) { add(issues, E.MISSION_PAYLOAD_INVALID, path, 'Scene primitive or role is invalid.'); return; }
+      var coordinateKeys = [];
+      var expected;
+      if (primitive.type === 'rect') { expected = ['height','role','type','width','x','y']; coordinateKeys = ['x','y','width','height']; }
+      if (primitive.type === 'circle') { expected = ['cx','cy','r','role','type']; coordinateKeys = ['cx','cy','r']; }
+      if (primitive.type === 'line') { expected = ['role','type','x1','x2','y1','y2']; coordinateKeys = ['x1','y1','x2','y2']; }
+      if (primitive.type === 'polygon') { expected = ['points','role','type']; if (!Array.isArray(primitive.points) || primitive.points.length < 3) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.points', 'Polygon points are invalid.'); else primitive.points.forEach(function(point, pointIndex){ if (!internal.exactKeys(point,['x','y'])) add(issues,E.MISSION_PAYLOAD_INVALID,path+'.points['+pointIndex+']','Point keys are invalid.'); else { validateCoordinate(point.x,names,path+'.points['+pointIndex+'].x',issues);validateCoordinate(point.y,names,path+'.points['+pointIndex+'].y',issues); } }); }
+      if (primitive.type === 'text') { expected = ['role','text','type','x','y']; coordinateKeys = ['x','y']; validateTemplate(primitive.text,names,path+'.text',issues); }
+      if (!internal.exactKeys(primitive, expected)) add(issues, E.MISSION_PAYLOAD_INVALID, path, 'Primitive keys are invalid.');
+      coordinateKeys.forEach(function(key){ validateCoordinate(primitive[key], names, path + '.' + key, issues); });
+    });
+  }
+  function validatePresentation(value, names, issues) {
+    if (!internal.exactKeys(value, ['ariaMessage', 'hint', 'procedurePlaceholder', 'question', 'scene', 'statement'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.presentation', 'presentation keys are invalid.'); return; }
+    ['ariaMessage','hint','procedurePlaceholder','question','statement'].forEach(function(key){ validateTemplate(value[key], names, '$.payload.presentation.' + key, issues); });
+    validateScene(value.scene, names, issues);
+  }
+  function validateSpec(spec) {
+    var base = internal.validatePublishedMissionSpec(spec);
+    var issues = base.issues.slice();
+    if (!base.valid) return internal.validationResult(issues);
+    if (spec.handlerId !== C.DEFAULT_HANDLER_ID) add(issues, E.MISSION_HANDLER_NOT_FOUND, '$.handlerId', 'Handler identity does not match.');
+    if (spec.handlerVersion !== C.DEFAULT_HANDLER_VERSION) add(issues, E.MISSION_HANDLER_VERSION_UNSUPPORTED, '$.handlerVersion', 'Handler version does not match.');
+    if (!internal.exactKeys(spec.payload, PAYLOAD_KEYS)) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload', 'Payload keys are invalid.'); return internal.validationResult(issues); }
+    validateMetadata(spec.payload.metadata, issues);
+    var names = validateGeneration(spec.payload.generation, issues);
+    validateAssessment(spec.payload.assessment, names, issues);
+    validatePresentation(spec.payload.presentation, names, issues);
+    return internal.validationResult(issues);
+  }
+  function escapeText(value) { return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function interpolate(template, environment) {
+    var output = template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g,function(match,name){ if (!Object.prototype.hasOwnProperty.call(environment,name)) { var error=new Error('Template value is missing: '+name+'.');error.code=E.MISSION_MATERIALIZATION_FAILED;throw error; } return escapeText(environment[name]); });
+    if (/[{}]/.test(output)) { var error = new Error('Template is malformed.'); error.code = E.MISSION_MATERIALIZATION_FAILED; throw error; }
+    return output;
+  }
+  function coordinate(value, environment) { return finite(value) ? value : internal.evaluateExpression(value, environment); }
+  function renderScene(scene, environment) {
+    var styles = { primary:'fill="none" stroke="#80e8ff" stroke-width="4"',accent:'fill="none" stroke="#ffb62e" stroke-width="4"',danger:'fill="none" stroke="#ff5b6b" stroke-width="4"',label:'fill="#dff9ff"',muted:'fill="#9cb8c2"' };
+    var output = ['<svg viewBox="0 0 '+scene.width+' '+scene.height+'" role="img" aria-hidden="true">'];
+    scene.primitives.forEach(function(p){
+      var style=styles[p.role];
+      if(p.type==='rect')output.push('<rect x="'+coordinate(p.x,environment)+'" y="'+coordinate(p.y,environment)+'" width="'+coordinate(p.width,environment)+'" height="'+coordinate(p.height,environment)+'" '+style+'/>');
+      if(p.type==='circle')output.push('<circle cx="'+coordinate(p.cx,environment)+'" cy="'+coordinate(p.cy,environment)+'" r="'+coordinate(p.r,environment)+'" '+style+'/>');
+      if(p.type==='line')output.push('<line x1="'+coordinate(p.x1,environment)+'" y1="'+coordinate(p.y1,environment)+'" x2="'+coordinate(p.x2,environment)+'" y2="'+coordinate(p.y2,environment)+'" '+style+'/>');
+      if(p.type==='polygon')output.push('<polygon points="'+p.points.map(function(point){return coordinate(point.x,environment)+','+coordinate(point.y,environment);}).join(' ')+'" '+style+'/>');
+      if(p.type==='text')output.push('<text x="'+coordinate(p.x,environment)+'" y="'+coordinate(p.y,environment)+'" '+style+'>'+interpolate(p.text,environment)+'</text>');
+    });
+    output.push('</svg>'); return output.join('');
+  }
+  function materialize(spec) {
+    var validation=validateSpec(spec);if(!validation.valid){var invalid=new Error(validation.issues[0].message);invalid.code=validation.issues[0].code;throw invalid;}
+    var frozenSpec=internal.deepFreeze(internal.cloneStrict(spec,[]));
+    var payload=frozenSpec.payload;
+    function generate(random,variant){
+      if(typeof random!=='function'){var rngError=new Error('RNG function is required.');rngError.code=E.NONDETERMINISTIC_GENERATION_UNDECLARED;throw rngError;}
+      var environment={};
+      payload.generation.variables.forEach(function(variable){var sample=random();if(!finite(sample)||sample<0||sample>=1){var sampleError=new Error('RNG must return a finite value in [0, 1).');sampleError.code=E.NONDETERMINISTIC_GENERATION_UNDECLARED;throw sampleError;}environment[variable.name]=variable.values[Math.floor(sample*variable.values.length)];});
+      payload.generation.constants.forEach(function(constant){environment[constant.name]=constant.value;});
+      payload.generation.derived.forEach(function(derived){environment[derived.name]=internal.evaluateExpression(derived.expression,environment);});
+      var expected=internal.evaluateExpression(payload.assessment.answerExpression,environment);
+      var required=payload.assessment.operands.map(function(name){return environment[name];});
+      var alternatives=payload.assessment.alternativeOperands.map(function(set){return set.map(function(name){return environment[name];});});
+      var generated={variant:variant,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,values:internal.cloneStrict(environment,[]),expected:expected,required:required,alternatives:alternatives,hint:payload.presentation.hint};
+      return internal.deepFreeze(generated);
+    }
+    function content(generated){
+      if(!internal.isPlainObject(generated)||!internal.isPlainObject(generated.values)){var stateError=new Error('Generated state is invalid.');stateError.code=E.MISSION_MATERIALIZATION_FAILED;throw stateError;}
+      var environment=generated.values;
+      return internal.deepFreeze({text:interpolate(payload.presentation.statement,environment),question:interpolate(payload.presentation.question,environment),svg:renderScene(payload.presentation.scene,environment)});
+    }
+    var metadata=payload.metadata;
+    return internal.deepFreeze({id:frozenSpec.missionId,numero:metadata.number,titulo:metadata.title,nombreCorto:metadata.shortTitle,mapa:{titulo:metadata.map.title,subtitulo:metadata.map.subtitle,clase:metadata.map.styleToken},clasificacion:{materia:metadata.classification.subject,tema:metadata.classification.topic,subtema:metadata.classification.subtopic,nivel:metadata.classification.level,dificultad:metadata.classification.difficulty},narrativa:{ubicacion:metadata.narrative.location,objetivo:metadata.narrative.objective},tipoActividad:metadata.activity.type,duracionEstimadaMinutos:metadata.activity.durationMinutes,etiquetas:metadata.activity.tags,mensajeAria:payload.presentation.ariaMessage,ejemploProcedimiento:payload.presentation.procedurePlaceholder,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,generar:generate,contenido:content});
+  }
+  internal.createDeclarativeAreaHandler=function(){return internal.deepFreeze({handlerId:C.DEFAULT_HANDLER_ID,handlerVersion:C.DEFAULT_HANDLER_VERSION,validateSpec:validateSpec,materialize:materialize});};
+})();
+
+;
+/* ---- js/runtime/missions/mission-materializer.js ---- */
+/* CRIOS Runtime Missions - mission materializer */
+(function(){
+  'use strict';
+  var internal=window.__CRIOS_RUNTIME_MISSION_INTERNAL__;if(!internal)throw new Error('Mission modules must load first.');var E=internal.constants.errorCodes;
+  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo'];
+  function isMaterializedRuntimeMission(value){return internal.isPlainObject(value)&&internal.exactKeys(value,MATERIALIZED_KEYS)&&typeof value.id==='string'&&value.id.trim()&&typeof value.handlerId==='string'&&typeof value.handlerVersion==='string'&&typeof value.generar==='function'&&typeof value.contenido==='function'&&Object.isFrozen(value);}
+  function createMissionMaterializer(options){
+    var registry=options&&options.registry;if(!registry||typeof registry.get!=='function')throw new Error('A handler registry is required.');
+    function validate(spec){var base=internal.validatePublishedMissionSpec(spec);if(!base.valid)return base;var handler=registry.get(spec.handlerId,spec.handlerVersion);if(!handler){var code=registry.list().some(function(item){return item.handlerId===spec.handlerId;})?E.MISSION_HANDLER_VERSION_UNSUPPORTED:E.MISSION_HANDLER_NOT_FOUND;return internal.validationResult([internal.issue(code,'$.handlerId','Exact handler is unavailable.')]);}return handler.validateSpec(spec);}
+    function materialize(spec,context){
+      var validation=validate(spec);if(!validation.valid)return internal.deepFreeze({success:false,mission:null,error:validation.issues[0],validation:validation});
+      var before=JSON.stringify(spec);var handler=registry.get(spec.handlerId,spec.handlerVersion);var mission;
+      try{mission=handler.materialize(spec,context||{});}catch(error){return internal.deepFreeze({success:false,mission:null,error:{code:error.code||E.MISSION_MATERIALIZATION_FAILED,severity:'ERROR',path:'$',message:String(error.message||error)},validation:validation});}
+      if(JSON.stringify(spec)!==before)return internal.deepFreeze({success:false,mission:null,error:internal.issue(E.MISSION_MATERIALIZATION_FAILED,'$','Handler mutated the spec.'),validation:validation});
+      if(!isMaterializedRuntimeMission(mission)||mission.id!==spec.missionId||mission.handlerId!==spec.handlerId||mission.handlerVersion!==spec.handlerVersion)return internal.deepFreeze({success:false,mission:null,error:internal.issue(E.MATERIALIZED_MISSION_INVALID,'$','Materialized mission contract is invalid.'),validation:validation});
+      return internal.deepFreeze({success:true,mission:mission,error:null,validation:validation});
+    }
+    return Object.freeze({validate:validate,materialize:materialize});
+  }
+  internal.isMaterializedRuntimeMission=isMaterializedRuntimeMission;internal.createMissionMaterializer=createMissionMaterializer;
+})();
+
+;
+/* ---- js/runtime/missions/mission-handlers-api.js ---- */
+/* CRIOS Runtime Missions - public API */
+(function(){
+  'use strict';
+  var internal=window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if(!internal||typeof internal.createMissionMaterializer!=='function')throw new Error('Mission materializer must load before API.');
+  var defaultRegistry=internal.createRuntimeMissionHandlerRegistry();
+  defaultRegistry.register(internal.createDeclarativeAreaHandler());
+  defaultRegistry.seal();
+  function createMissionMaterializer(options){var opts=options&&typeof options==='object'?options:{};return internal.createMissionMaterializer({registry:opts.registry||defaultRegistry});}
+  var api={version:'1.0.0',constants:internal.constants,createPublishedMissionSpec:internal.createPublishedMissionSpec,validatePublishedMissionSpec:internal.validatePublishedMissionSpec,isPublishedMissionSpec:internal.isPublishedMissionSpec,createRuntimeMissionHandlerRegistry:internal.createRuntimeMissionHandlerRegistry,createMissionMaterializer:createMissionMaterializer,evaluateExpression:internal.evaluateExpression,isMaterializedRuntimeMission:internal.isMaterializedRuntimeMission,has:function(id,version){return defaultRegistry.has(id,version);},get:function(id,version){return defaultRegistry.get(id,version);},list:function(){return defaultRegistry.list();}};
+  window.CRIOS_RUNTIME_MISSION_HANDLERS=internal.deepFreeze(api);
+  try{delete window.__CRIOS_RUNTIME_MISSION_INTERNAL__;}catch(ignore){}
+})();
+
+;
+/* ---- js/runtime/publication/runtime-publication-model.js ---- */
+/* CRIOS Runtime Executable Publication - model and primitives */
+(function(){
+  'use strict';
+
+  var internal=window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__=window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__||{};
+  var ERROR_CODES=Object.freeze({
+    INVALID_CAMPAIGN_ID:'INVALID_CAMPAIGN_ID',
+    ACTIVE_REFERENCE_NOT_FOUND:'ACTIVE_REFERENCE_NOT_FOUND',
+    ACTIVE_REFERENCE_MISMATCH:'ACTIVE_REFERENCE_MISMATCH',
+    PUBLICATION_NOT_FOUND:'PUBLICATION_NOT_FOUND',
+    PUBLICATION_IDENTITY_MISMATCH:'PUBLICATION_IDENTITY_MISMATCH',
+    CONTENT_HASH_MISMATCH:'CONTENT_HASH_MISMATCH',
+    UNSUPPORTED_RUNTIME_CONTRACT:'UNSUPPORTED_RUNTIME_CONTRACT',
+    INVALID_EXECUTION_MANIFEST:'INVALID_EXECUTION_MANIFEST',
+    MISSION_COUNT_MISMATCH:'MISSION_COUNT_MISMATCH',
+    MISSION_ORDER_MISMATCH:'MISSION_ORDER_MISMATCH',
+    DUPLICATE_MISSION_ID:'DUPLICATE_MISSION_ID',
+    INVALID_MISSION_SPEC:'INVALID_MISSION_SPEC',
+    HANDLER_NOT_AVAILABLE:'HANDLER_NOT_AVAILABLE',
+    HANDLER_VERSION_NOT_AVAILABLE:'HANDLER_VERSION_NOT_AVAILABLE',
+    MISSION_MATERIALIZATION_FAILED:'MISSION_MATERIALIZATION_FAILED',
+    INVALID_FINAL_EVALUATION:'INVALID_FINAL_EVALUATION',
+    INVALID_RESOLVED_CAMPAIGN:'INVALID_RESOLVED_CAMPAIGN',
+    RUNTIME_PUBLICATION_RESOLUTION_ERROR:'RUNTIME_PUBLICATION_RESOLUTION_ERROR'
+  });
+  var CONSTANTS=Object.freeze({
+    VERSION:'1.0.0',
+    RUNTIME_CONTRACT_VERSION:'1.0.0',
+    RNG_POLICY:'INJECTED_PER_MISSION_V1',
+    errorCodes:ERROR_CODES
+  });
+  var CAMPAIGN_KEYS=['campaignId','contentHash','finalEvaluation','missionOrder','missions','publicationId','publicationVersion','requiredHandlers','resolutionMetadata','runtimeContractVersion'];
+  var MISSION_KEYS=['handlerId','handlerVersion','materialization','missionId','missionIndex','publishedSpec'];
+  var MATERIALIZATION_KEYS=['content','generatedState','mission'];
+  var METADATA_KEYS=['handlerCount','missionCount','rngPolicy'];
+
+  function isPlainObject(value){if(!value||typeof value!=='object'||Array.isArray(value))return false;var prototype=Object.getPrototypeOf(value);return prototype===Object.prototype||prototype===null;}
+  function exactKeys(value,expected){if(!isPlainObject(value))return false;var actual=Object.keys(value).sort();var sorted=expected.slice().sort();return actual.length===sorted.length&&actual.every(function(key,index){return key===sorted[index];});}
+  function clone(value,seen,path){
+    var type=typeof value;
+    if(value===null||type==='string'||type==='boolean')return value;
+    if(type==='number'){if(!Number.isFinite(value))throw new Error('Non-finite number at '+path+'.');return value;}
+    if(type!=='object')throw new Error('Non-serializable value at '+path+'.');
+    if(seen.indexOf(value)>=0)throw new Error('Circular value at '+path+'.');
+    if(!Array.isArray(value)&&!isPlainObject(value))throw new Error('Only plain objects are supported at '+path+'.');
+    seen.push(value);var output=Array.isArray(value)?[]:{};
+    Object.keys(value).forEach(function(key){output[key]=clone(value[key],seen,path+(Array.isArray(value)?'['+key+']':'.'+key));});
+    seen.pop();return output;
+  }
+  function deepClone(value){return clone(value,[],'$');}
+  function deepFreeze(value){if(!value||typeof value!=='object'||Object.isFrozen(value))return value;Object.keys(value).forEach(function(key){deepFreeze(value[key]);});return Object.freeze(value);}
+  function frozenDeep(value){if(!value||typeof value!=='object')return true;return Object.isFrozen(value)&&Object.keys(value).every(function(key){return frozenDeep(value[key]);});}
+  function frozenCopy(value){return deepFreeze(deepClone(value));}
+  function nonEmpty(value){return typeof value==='string'&&value.trim()!=='';}
+  function issue(code,message,path,metadata){return deepFreeze({code:String(code),message:String(message||code),path:String(path||'$'),metadata:metadata==null?null:deepClone(metadata)});}
+  function result(success,campaign,error){return deepFreeze({success:Boolean(success),campaign:campaign==null?null:deepClone(campaign),error:error==null?null:deepClone(error)});}
+  function validation(valid,issues){return deepFreeze({valid:Boolean(valid),issues:deepClone(issues||[])});}
+  function serializable(value){try{deepClone(value);return true;}catch(ignore){return false;}}
+
+  function isResolvedMission(value,index,order){
+    if(!exactKeys(value,MISSION_KEYS)||value.missionIndex!==index||value.missionId!==order[index]||!nonEmpty(value.handlerId)||!nonEmpty(value.handlerVersion))return false;
+    if(!exactKeys(value.publishedSpec,['handlerId','handlerVersion','missionId','payload']))return false;
+    if(value.publishedSpec.missionId!==value.missionId||value.publishedSpec.handlerId!==value.handlerId||value.publishedSpec.handlerVersion!==value.handlerVersion)return false;
+    if(!exactKeys(value.materialization,MATERIALIZATION_KEYS)||!isPlainObject(value.materialization.mission)||!isPlainObject(value.materialization.generatedState)||!isPlainObject(value.materialization.content))return false;
+    if(value.materialization.mission.id!==value.missionId||value.materialization.mission.handlerId!==value.handlerId||value.materialization.mission.handlerVersion!==value.handlerVersion)return false;
+    return serializable(value);
+  }
+  function isResolvedRuntimeCampaign(value){
+    if(!exactKeys(value,CAMPAIGN_KEYS)||!nonEmpty(value.campaignId)||!nonEmpty(value.publicationId)||!Number.isInteger(value.publicationVersion)||value.publicationVersion<=0||!/^[0-9a-f]{64}$/.test(value.contentHash)||value.runtimeContractVersion!==CONSTANTS.RUNTIME_CONTRACT_VERSION)return false;
+    if(!Array.isArray(value.requiredHandlers)||!Array.isArray(value.missionOrder)||!Array.isArray(value.missions)||value.missionOrder.length!==value.missions.length)return false;
+    var handlerKeys={};for(var handlerIndex=0;handlerIndex<value.requiredHandlers.length;handlerIndex+=1){var handler=value.requiredHandlers[handlerIndex];if(!exactKeys(handler,['handlerId','handlerVersion'])||!nonEmpty(handler.handlerId)||!nonEmpty(handler.handlerVersion))return false;var handlerKey=handler.handlerId+'@'+handler.handlerVersion;if(handlerKeys[handlerKey])return false;handlerKeys[handlerKey]=true;}
+    var missionIds={};for(var orderIndex=0;orderIndex<value.missionOrder.length;orderIndex+=1){if(!nonEmpty(value.missionOrder[orderIndex])||missionIds[value.missionOrder[orderIndex]])return false;missionIds[value.missionOrder[orderIndex]]=true;}
+    if(!exactKeys(value.resolutionMetadata,METADATA_KEYS)||value.resolutionMetadata.missionCount!==value.missions.length||value.resolutionMetadata.handlerCount!==value.requiredHandlers.length||value.resolutionMetadata.rngPolicy!==CONSTANTS.RNG_POLICY)return false;
+    if(!isPlainObject(value.finalEvaluation)||!serializable(value))return false;
+    var usedHandlerKeys={};for(var index=0;index<value.missions.length;index+=1){if(!isResolvedMission(value.missions[index],index,value.missionOrder)||!handlerKeys[value.missions[index].handlerId+'@'+value.missions[index].handlerVersion])return false;usedHandlerKeys[value.missions[index].handlerId+'@'+value.missions[index].handlerVersion]=true;}
+    if(Object.keys(usedHandlerKeys).length!==Object.keys(handlerKeys).length)return false;
+    return frozenDeep(value);
+  }
+
+  internal.constants=CONSTANTS;
+  internal.isPlainObject=isPlainObject;
+  internal.exactKeys=exactKeys;
+  internal.deepClone=deepClone;
+  internal.deepFreeze=deepFreeze;
+  internal.frozenDeep=frozenDeep;
+  internal.frozenCopy=frozenCopy;
+  internal.nonEmpty=nonEmpty;
+  internal.issue=issue;
+  internal.result=result;
+  internal.validation=validation;
+  internal.isResolvedRuntimeCampaign=isResolvedRuntimeCampaign;
+})();
+
+;
+/* ---- js/runtime/publication/runtime-publication-validator.js ---- */
+/* CRIOS Runtime Executable Publication - contract validation */
+(function(){
+  'use strict';
+  var internal=window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__;
+  if(!internal||!internal.constants)throw new Error('Runtime publication model must load before validator.');
+  var C=internal.constants;var E=C.errorCodes;
+
+  function finalEvaluationIssues(value){
+    var issues=[];
+    if(!internal.exactKeys(value,['adjustments','instruction','responseType','rngPolicy','unit']))return[internal.issue(E.INVALID_FINAL_EVALUATION,'Final evaluation shape is invalid.','$.content.finalEvaluation',null)];
+    if(value.responseType!=='NUMERIC_WITH_PROCEDURE'||value.rngPolicy!=='SEEDED_SEQUENCE_V1'||!internal.nonEmpty(value.unit)||!internal.nonEmpty(value.instruction))issues.push(internal.issue(E.INVALID_FINAL_EVALUATION,'Final evaluation values are invalid.','$.content.finalEvaluation',null));
+    if(!Array.isArray(value.adjustments)||value.adjustments.length!==2){issues.push(internal.issue(E.INVALID_FINAL_EVALUATION,'Exactly two final adjustments are required.','$.content.finalEvaluation.adjustments',null));return issues;}
+    var names={};value.adjustments.forEach(function(adjustment,index){var path='$.content.finalEvaluation.adjustments['+index+']';if(!internal.exactKeys(adjustment,['name','operation','values'])||!internal.nonEmpty(adjustment.name)||names[adjustment.name]||['add','subtract'].indexOf(adjustment.operation)<0||!Array.isArray(adjustment.values)||!adjustment.values.length||adjustment.values.some(function(item){return!Number.isFinite(item);}))issues.push(internal.issue(E.INVALID_FINAL_EVALUATION,'Final adjustment is invalid.',path,null));else names[adjustment.name]=true;});
+    return issues;
+  }
+  function handlerIssue(api,spec,index){
+    if(api.has(spec.handlerId,spec.handlerVersion))return null;
+    var idExists=api.list().some(function(handler){return handler.handlerId===spec.handlerId;});
+    return internal.issue(idExists?E.HANDLER_VERSION_NOT_AVAILABLE:E.HANDLER_NOT_AVAILABLE,'Exact mission handler is unavailable.','$.content.missionSpecs['+index+'].'+(idExists?'handlerVersion':'handlerId'),{handlerId:spec.handlerId,handlerVersion:spec.handlerVersion});
+  }
+  async function validateExecutablePublication(publication,options){
+    var opts=options&&typeof options==='object'?options:{};var core=opts.publicationCore;var handlers=opts.missionHandlersApi;var issues=[];
+    if(!core||typeof core.isPublishedCampaign!=='function'||typeof core.buildCanonicalContent!=='function'||typeof core.calculateContentHash!=='function')return internal.validation(false,[internal.issue(E.RUNTIME_PUBLICATION_RESOLUTION_ERROR,'Publication core dependency is invalid.','$',null)]);
+    if(!handlers||typeof handlers.validatePublishedMissionSpec!=='function'||typeof handlers.createMissionMaterializer!=='function'||typeof handlers.has!=='function'||typeof handlers.list!=='function')return internal.validation(false,[internal.issue(E.RUNTIME_PUBLICATION_RESOLUTION_ERROR,'Mission handlers dependency is invalid.','$',null)]);
+    if(!core.isPublishedCampaign(publication))return internal.validation(false,[internal.issue(E.PUBLICATION_IDENTITY_MISMATCH,'PublishedCampaign contract is invalid.','$',null)]);
+    var canonical;var calculatedHash;
+    try{canonical=core.buildCanonicalContent({schemaVersion:publication.schemaVersion,content:publication.content});calculatedHash=await core.calculateContentHash(canonical);}catch(error){return internal.validation(false,[internal.issue(E.RUNTIME_PUBLICATION_RESOLUTION_ERROR,'Publication integrity could not be calculated.','$',{causeCode:error&&error.code?String(error.code):null})]);}
+    if(calculatedHash!==publication.contentHash)return internal.validation(false,[internal.issue(E.CONTENT_HASH_MISMATCH,'Published content hash does not match.','$.contentHash',{expected:publication.contentHash,actual:calculatedHash})]);
+    var content=publication.content;var manifest=content&&content.runtimeExecutionManifest;var specs=content&&content.missionSpecs;
+    if(!internal.exactKeys(manifest,['missionCount','missionOrder','requiredHandlers','runtimeContractVersion']))return internal.validation(false,[internal.issue(E.INVALID_EXECUTION_MANIFEST,'Execution manifest shape is invalid.','$.content.runtimeExecutionManifest',null)]);
+    if(manifest.runtimeContractVersion!==C.RUNTIME_CONTRACT_VERSION)issues.push(internal.issue(E.UNSUPPORTED_RUNTIME_CONTRACT,'Runtime contract version is unsupported.','$.content.runtimeExecutionManifest.runtimeContractVersion',{actual:manifest.runtimeContractVersion}));
+    if(!Array.isArray(manifest.requiredHandlers)||manifest.requiredHandlers.some(function(handler){return!internal.exactKeys(handler,['handlerId','handlerVersion'])||!internal.nonEmpty(handler.handlerId)||!internal.nonEmpty(handler.handlerVersion);}))issues.push(internal.issue(E.INVALID_EXECUTION_MANIFEST,'requiredHandlers is invalid.','$.content.runtimeExecutionManifest.requiredHandlers',null));
+    if(!Number.isInteger(manifest.missionCount)||manifest.missionCount<0||!Array.isArray(specs)||manifest.missionCount!==specs.length)issues.push(internal.issue(E.MISSION_COUNT_MISMATCH,'Mission count does not match published specs.','$.content.runtimeExecutionManifest.missionCount',{manifestCount:manifest.missionCount,specCount:Array.isArray(specs)?specs.length:null}));
+    if(!Array.isArray(manifest.missionOrder)||manifest.missionOrder.length!==manifest.missionCount||manifest.missionOrder.some(function(id){return!internal.nonEmpty(id);}))issues.push(internal.issue(E.MISSION_ORDER_MISMATCH,'Mission order is invalid.','$.content.runtimeExecutionManifest.missionOrder',null));
+    if(issues.length)return internal.validation(false,issues);
+    var ids={};var required=[];var requiredSeen={};var materializer=handlers.createMissionMaterializer();
+    specs.forEach(function(spec,index){
+      var path='$.content.missionSpecs['+index+']';var structural=handlers.validatePublishedMissionSpec(spec);
+      if(!structural.valid){issues.push(internal.issue(E.INVALID_MISSION_SPEC,structural.issues[0].message,path+structural.issues[0].path.slice(1),{causeCode:structural.issues[0].code}));return;}
+      if(ids[spec.missionId])issues.push(internal.issue(E.DUPLICATE_MISSION_ID,'Mission id is duplicated.',path+'.missionId',{missionId:spec.missionId}));ids[spec.missionId]=true;
+      if(manifest.missionOrder[index]!==spec.missionId)issues.push(internal.issue(E.MISSION_ORDER_MISMATCH,'Mission spec does not match missionOrder.',path+'.missionId',{expected:manifest.missionOrder[index],actual:spec.missionId}));
+      var unavailable=handlerIssue(handlers,spec,index);if(unavailable)issues.push(unavailable);
+      var payloadValidation=materializer.validate(spec);if(!payloadValidation.valid)issues.push(internal.issue(E.INVALID_MISSION_SPEC,payloadValidation.issues[0].message,path+payloadValidation.issues[0].path.slice(1),{causeCode:payloadValidation.issues[0].code}));
+      var key=spec.handlerId+'@'+spec.handlerVersion;if(!requiredSeen[key]){requiredSeen[key]=true;required.push({handlerId:spec.handlerId,handlerVersion:spec.handlerVersion});}
+    });
+    if(JSON.stringify(required)!==JSON.stringify(manifest.requiredHandlers))issues.push(internal.issue(E.INVALID_EXECUTION_MANIFEST,'requiredHandlers does not match mission specs.','$.content.runtimeExecutionManifest.requiredHandlers',{expected:required,actual:manifest.requiredHandlers}));
+    Array.prototype.push.apply(issues,finalEvaluationIssues(content.finalEvaluation));
+    return internal.validation(issues.length===0,issues);
+  }
+  internal.validateFinalEvaluation=finalEvaluationIssues;
+  internal.validateExecutablePublication=validateExecutablePublication;
+})();
+
+;
+/* ---- js/runtime/publication/runtime-publication-resolver.js ---- */
+/* CRIOS Runtime Executable Publication - atomic resolver */
+(function(){
+  'use strict';
+  var internal=window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__;
+  if(!internal||typeof internal.validateExecutablePublication!=='function')throw new Error('Runtime publication validator must load before resolver.');
+  var C=internal.constants;var E=C.errorCodes;
+  function knownCode(code){return Object.keys(E).some(function(key){return E[key]===code;});}
+  function failure(code,message,path,metadata){return internal.result(false,null,internal.issue(code,message,path,metadata));}
+  function missionSnapshot(mission){var snapshot={};Object.keys(mission).forEach(function(key){if(key!=='generar'&&key!=='contenido')snapshot[key]=internal.deepClone(mission[key]);});return snapshot;}
+  function validateDependencies(options){return options&&typeof options.activeReferenceReader==='function'&&typeof options.publicationReader==='function'&&options.publicationCore&&options.missionHandlersApi;}
+  function createRuntimePublicationResolver(options){
+    if(!validateDependencies(options))throw new Error('activeReferenceReader, publicationReader, publicationCore and missionHandlersApi are required.');
+    var activeReferenceReader=options.activeReferenceReader;var publicationReader=options.publicationReader;var publicationCore=options.publicationCore;var handlers=options.missionHandlersApi;var defaultRngFactory=options.rngFactory;
+    async function resolveActiveCampaign(campaignId,resolveOptions){
+      var id=typeof campaignId==='string'?campaignId.trim():'';if(!id)return failure(E.INVALID_CAMPAIGN_ID,'campaignId is required.','$.campaignId',null);
+      try{
+        var reference=await activeReferenceReader(id);if(!reference)return failure(E.ACTIVE_REFERENCE_NOT_FOUND,'Active publication reference was not found.','$.activeReference',{campaignId:id});
+        if(reference.campaignId!==id)return failure(E.ACTIVE_REFERENCE_MISMATCH,'Active reference belongs to another campaign.','$.activeReference.campaignId',{expected:id,actual:reference.campaignId});
+        var publication=await publicationReader(reference.publicationId,id);if(!publication)return failure(E.PUBLICATION_NOT_FOUND,'Active publication was not found.','$.publication',{publicationId:reference.publicationId});
+        if(publication.campaignId!==id||publication.publicationId!==reference.publicationId||publication.version!==reference.version||publication.contentHash!==reference.contentHash)return failure(E.PUBLICATION_IDENTITY_MISMATCH,'Publication identity does not match active reference.','$.publication',{campaignId:publication.campaignId,publicationId:publication.publicationId,version:publication.version});
+        var validation=await internal.validateExecutablePublication(publication,{publicationCore:publicationCore,missionHandlersApi:handlers});if(!validation.valid)return internal.result(false,null,validation.issues[0]);
+        var rngFactory=resolveOptions&&typeof resolveOptions.rngFactory==='function'?resolveOptions.rngFactory:defaultRngFactory;if(typeof rngFactory!=='function')return failure(E.MISSION_MATERIALIZATION_FAILED,'An explicit rngFactory is required.','$.rngFactory',null);
+        var manifest=publication.content.runtimeExecutionManifest;var specs=publication.content.missionSpecs;var materializer=handlers.createMissionMaterializer();var missions=[];
+        for(var index=0;index<specs.length;index+=1){
+          var spec=specs[index];var materialized=materializer.materialize(spec,{});if(!materialized.success)return failure(E.MISSION_MATERIALIZATION_FAILED,'Mission materialization failed.','$.content.missionSpecs['+index+']',{missionId:spec.missionId,causeCode:materialized.error&&materialized.error.code||null});
+          var rng=rngFactory(spec.missionId,index,internal.frozenCopy(publication));if(typeof rng!=='function')return failure(E.MISSION_MATERIALIZATION_FAILED,'rngFactory must return a function.','$.rngFactory',{missionId:spec.missionId,missionIndex:index});
+          var generated;var content;try{generated=materialized.mission.generar(rng,index);content=materialized.mission.contenido(generated);}catch(error){return failure(E.MISSION_MATERIALIZATION_FAILED,'Mission generation failed.','$.content.missionSpecs['+index+']',{missionId:spec.missionId,causeCode:error&&error.code?String(error.code):null});}
+          missions.push({missionId:spec.missionId,handlerId:spec.handlerId,handlerVersion:spec.handlerVersion,missionIndex:index,publishedSpec:internal.deepClone(spec),materialization:{mission:missionSnapshot(materialized.mission),generatedState:internal.deepClone(generated),content:internal.deepClone(content)}});
+        }
+        var campaign=internal.deepFreeze({campaignId:publication.campaignId,publicationId:publication.publicationId,publicationVersion:publication.version,contentHash:publication.contentHash,runtimeContractVersion:manifest.runtimeContractVersion,requiredHandlers:internal.deepClone(manifest.requiredHandlers),missionOrder:internal.deepClone(manifest.missionOrder),missions:missions,finalEvaluation:internal.deepClone(publication.content.finalEvaluation),resolutionMetadata:{missionCount:missions.length,handlerCount:manifest.requiredHandlers.length,rngPolicy:C.RNG_POLICY}});
+        if(!internal.isResolvedRuntimeCampaign(campaign))return failure(E.INVALID_RESOLVED_CAMPAIGN,'Resolved campaign contract is invalid.','$',null);
+        return internal.result(true,campaign,null);
+      }catch(error){var code=error&&knownCode(error.code)?error.code:E.RUNTIME_PUBLICATION_RESOLUTION_ERROR;return failure(code,'Runtime publication resolution failed.','$',{causeCode:error&&error.code?String(error.code):null,message:error&&error.message?String(error.message):null});}
+    }
+    return Object.freeze({resolveActiveCampaign:resolveActiveCampaign});
+  }
+  internal.createRuntimePublicationResolver=createRuntimePublicationResolver;
+})();
+
+;
+/* ---- js/runtime/publication/runtime-publication-api.js ---- */
+/* CRIOS Runtime Executable Publication - public API */
+(function(){
+  'use strict';
+  var internal=window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__;
+  if(!internal||typeof internal.createRuntimePublicationResolver!=='function')throw new Error('Runtime publication resolver must load before API.');
+  var api={version:'1.0.0',constants:internal.constants,validateExecutablePublication:internal.validateExecutablePublication,createRuntimePublicationResolver:internal.createRuntimePublicationResolver,isResolvedRuntimeCampaign:internal.isResolvedRuntimeCampaign};
+  window.CRIOS_RUNTIME_EXECUTABLE_PUBLICATION=internal.deepFreeze(api);
+  try{delete window.__CRIOS_RUNTIME_EXECUTABLE_PUBLICATION_INTERNAL__;}catch(ignore){}
+})();
+
+;
+/* ---- js/runtime/publication/runtime-remote-publication-readers.js ---- */
+/* CRIOS Runtime - remote publication reader adapter */
+(function(){
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var ERROR_CODES = Object.freeze({
+    INVALID_OPTIONS: 'RUNTIME_REMOTE_READERS_INVALID_OPTIONS',
+    REMOTE_UNAVAILABLE: 'RUNTIME_PUBLICATION_RESOLUTION_ERROR',
+    PUBLICATION_UNAVAILABLE: 'PUBLICATION_NOT_FOUND',
+    IDENTITY_MISMATCH: 'PUBLICATION_IDENTITY_MISMATCH',
+    ACTIVE_REFERENCE_MISMATCH: 'ACTIVE_REFERENCE_MISMATCH'
+  });
+
+  function text(value) {
+    return value == null ? '' : String(value).trim();
+  }
+
+  function isObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function clone(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(clone);
+    var output = {};
+    Object.keys(value).forEach(function(key){ output[key] = clone(value[key]); });
+    return output;
+  }
+
+  function freeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function(key){ freeze(value[key]); });
+    return Object.freeze(value);
+  }
+
+  function frozen(value) {
+    return freeze(clone(value));
+  }
+
+  function exactKeys(value, expected) {
+    if (!isObject(value)) return false;
+    var actual = Object.keys(value).sort();
+    var wanted = expected.slice().sort();
+    return actual.length === wanted.length && actual.every(function(key, index){ return key === wanted[index]; });
+  }
+
+  function validHash(value) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  }
+
+  function validPublication(value) {
+    return exactKeys(value, ['campaignId', 'publicationId', 'version', 'schemaVersion', 'contentHash', 'content']) &&
+      text(value.campaignId) === value.campaignId &&
+      text(value.publicationId) === value.publicationId &&
+      Number.isInteger(value.version) && value.version > 0 &&
+      text(value.schemaVersion) === value.schemaVersion &&
+      validHash(value.contentHash) &&
+      isObject(value.content);
+  }
+
+  function validReference(value) {
+    return exactKeys(value, ['campaignId', 'publicationId', 'version', 'contentHash', 'activatedAt']) &&
+      text(value.campaignId) === value.campaignId &&
+      text(value.publicationId) === value.publicationId &&
+      Number.isInteger(value.version) && value.version > 0 &&
+      validHash(value.contentHash) &&
+      text(value.activatedAt) === value.activatedAt;
+  }
+
+  function readerError(code, message, metadata) {
+    var error = new Error(String(message || code || 'Runtime remote publication read failed.'));
+    error.code = String(code || ERROR_CODES.REMOTE_UNAVAILABLE);
+    error.metadata = metadata && typeof metadata === 'object' ? frozen(metadata) : null;
+    return error;
+  }
+
+  function mapRemoteFailure(result) {
+    var remoteCode = result && result.error && text(result.error.code);
+    if (remoteCode === 'PUBLICATION_UNAVAILABLE') {
+      return readerError(
+        ERROR_CODES.PUBLICATION_UNAVAILABLE,
+        'Requested publication is unavailable.',
+        { remoteCode: remoteCode }
+      );
+    }
+    if (remoteCode === 'REMOTE_IDENTITY_MISMATCH' || remoteCode === 'REMOTE_RESPONSE_INVALID') {
+      return readerError(
+        ERROR_CODES.IDENTITY_MISMATCH,
+        'Remote publication identity failed validation.',
+        { remoteCode: remoteCode }
+      );
+    }
+    return readerError(
+      ERROR_CODES.REMOTE_UNAVAILABLE,
+      'Remote publication transport is unavailable.',
+      { remoteCode: remoteCode || null }
+    );
+  }
+
+  function createRemotePublicationReaders(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var remoteClient = opts.remoteClient || null;
+    var campaignId = text(opts.campaignId);
+    var publicationId = text(opts.publicationId);
+
+    if (!remoteClient || typeof remoteClient.getPublication !== 'function' || !campaignId || !publicationId) {
+      throw readerError(ERROR_CODES.INVALID_OPTIONS, 'remoteClient, campaignId and publicationId are required.', null);
+    }
+
+    var snapshotPromise = null;
+
+    async function loadSnapshot() {
+      if (!snapshotPromise) {
+        snapshotPromise = (async function(){
+          var result;
+          try {
+            result = await remoteClient.getPublication(campaignId, publicationId);
+          } catch (cause) {
+            throw readerError(
+              ERROR_CODES.REMOTE_UNAVAILABLE,
+              'Remote publication transport threw unexpectedly.',
+              { message: String(cause && cause.message || cause || '') }
+            );
+          }
+
+          if (!result || result.success !== true) throw mapRemoteFailure(result);
+
+          var data = result.data;
+          if (!exactKeys(data, ['publication', 'activeReference']) ||
+              !validPublication(data.publication) ||
+              !validReference(data.activeReference)) {
+            throw readerError(ERROR_CODES.IDENTITY_MISMATCH, 'Remote publication response shape is invalid.', null);
+          }
+
+          var publication = data.publication;
+          var reference = data.activeReference;
+          if (publication.campaignId !== campaignId ||
+              publication.publicationId !== publicationId ||
+              reference.campaignId !== campaignId ||
+              reference.publicationId !== publicationId ||
+              reference.version !== publication.version ||
+              reference.contentHash !== publication.contentHash) {
+            throw readerError(
+              ERROR_CODES.IDENTITY_MISMATCH,
+              'Remote publication response does not match requested launch identity.',
+              {
+                campaignId: publication.campaignId,
+                publicationId: publication.publicationId
+              }
+            );
+          }
+
+          return frozen({ publication: publication, activeReference: reference });
+        })();
+      }
+      return snapshotPromise;
+    }
+
+    async function activeReferenceReader(requestedCampaignId) {
+      if (text(requestedCampaignId) !== campaignId) {
+        throw readerError(
+          ERROR_CODES.ACTIVE_REFERENCE_MISMATCH,
+          'Requested campaign does not match the remote reader identity.',
+          { expected: campaignId, actual: text(requestedCampaignId) }
+        );
+      }
+      var snapshot = await loadSnapshot();
+      return frozen(snapshot.activeReference);
+    }
+
+    async function publicationReader(requestedPublicationId, requestedCampaignId) {
+      if (text(requestedPublicationId) !== publicationId ||
+          requestedCampaignId != null && text(requestedCampaignId) !== campaignId) {
+        throw readerError(
+          ERROR_CODES.IDENTITY_MISMATCH,
+          'Requested publication does not match the remote reader identity.',
+          {
+            expectedCampaignId: campaignId,
+            expectedPublicationId: publicationId,
+            actualCampaignId: requestedCampaignId == null ? null : text(requestedCampaignId),
+            actualPublicationId: text(requestedPublicationId)
+          }
+        );
+      }
+      var snapshot = await loadSnapshot();
+      return frozen(snapshot.publication);
+    }
+
+    return Object.freeze({
+      activeReferenceReader: activeReferenceReader,
+      publicationReader: publicationReader
+    });
+  }
+
+  window.CRIOS_RUNTIME_REMOTE_PUBLICATION_READERS = Object.freeze({
+    version: VERSION,
+    errorCodes: ERROR_CODES,
+    createRemotePublicationReaders: createRemotePublicationReaders
+  });
+})();
+
+;
+/* ---- js/runtime/publication/runtime-remote-publication-bootstrap.js ---- */
+/* CRIOS Runtime - remote publication reader composition */
+(function(){
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var CONFIG_GLOBAL = 'CRIOS_RUNTIME_REMOTE_PUBLICATION_CONFIG';
+  var ALLOWED_CONFIG_KEYS = Object.freeze(['endpoint', 'timeoutMs']);
+
+  function text(value) {
+    return value == null ? '' : String(value).trim();
+  }
+
+  function hasOwn(value, key) {
+    return Boolean(value && Object.prototype.hasOwnProperty.call(value, key));
+  }
+
+  function frozenError(code, message, metadata) {
+    return Object.freeze({
+      code: String(code || 'RUNTIME_REMOTE_PUBLICATION_BOOTSTRAP_FAILED'),
+      message: String(message || code || 'Runtime remote publication bootstrap failed.'),
+      metadata: metadata && typeof metadata === 'object'
+        ? Object.freeze(Object.assign({}, metadata))
+        : null
+    });
+  }
+
+  function selection(configured, readers, client, error) {
+    return Object.freeze({
+      configured: Boolean(configured),
+      readers: readers || null,
+      client: client || null,
+      error: error || null
+    });
+  }
+
+  function resolveConfig(options) {
+    if (hasOwn(options, 'config')) return { present: true, value: options.config };
+    if (hasOwn(window, CONFIG_GLOBAL)) return { present: true, value: window[CONFIG_GLOBAL] };
+    return { present: false, value: null };
+  }
+
+  function validateConfig(config) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      return frozenError('RUNTIME_REMOTE_PUBLICATION_CONFIG_INVALID', 'Runtime remote publication configuration must be an object.', null);
+    }
+
+    if (hasOwn(config, 'writeToken') || hasOwn(config, 'writeTokenProvider')) {
+      return frozenError(
+        'RUNTIME_REMOTE_PUBLICATION_SECRET_NOT_ALLOWED',
+        'Runtime remote publication configuration is read-only and must not contain teacher authorization.',
+        null
+      );
+    }
+
+    var keys = Object.keys(config);
+    var unknown = keys.filter(function(key){ return ALLOWED_CONFIG_KEYS.indexOf(key) < 0; });
+    if (unknown.length) {
+      return frozenError(
+        'RUNTIME_REMOTE_PUBLICATION_CONFIG_INVALID',
+        'Runtime remote publication configuration contains unsupported keys.',
+        { keys: unknown.slice().sort().join(',') }
+      );
+    }
+
+    if (!text(config.endpoint)) {
+      return frozenError('RUNTIME_REMOTE_PUBLICATION_ENDPOINT_REQUIRED', 'Runtime remote publication endpoint is required.', null);
+    }
+
+    if (hasOwn(config, 'timeoutMs')) {
+      var timeoutMs = Number(config.timeoutMs);
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        return frozenError('RUNTIME_REMOTE_PUBLICATION_CONFIG_INVALID', 'timeoutMs must be a positive finite number.', null);
+      }
+    }
+
+    return null;
+  }
+
+  function validReaders(value) {
+    return Boolean(value &&
+      typeof value.activeReferenceReader === 'function' &&
+      typeof value.publicationReader === 'function');
+  }
+
+  function createReaderSelection(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var configState = resolveConfig(opts);
+
+    if (!configState.present) return selection(false, null, null, null);
+
+    var configError = validateConfig(configState.value);
+    if (configError) return selection(true, null, null, configError);
+
+    var campaignId = text(opts.campaignId);
+    var publicationId = text(opts.publicationId);
+    if (!campaignId || !publicationId) {
+      return selection(
+        true,
+        null,
+        null,
+        frozenError(
+          'RUNTIME_REMOTE_PUBLICATION_IDENTITY_INVALID',
+          'campaignId and publicationId are required for remote Runtime publication reads.',
+          null
+        )
+      );
+    }
+
+    var contract = opts.contract || window.CRIOS_REMOTE_PUBLICATION_CONTRACT || null;
+    var clientFactory = opts.clientFactory || window.CRIOS_REMOTE_PUBLICATION_CLIENT || null;
+    var readersFactory = opts.readersFactory || window.CRIOS_RUNTIME_REMOTE_PUBLICATION_READERS || null;
+
+    if (!contract ||
+        !clientFactory || typeof clientFactory.createClient !== 'function' ||
+        !readersFactory || typeof readersFactory.createRemotePublicationReaders !== 'function') {
+      return selection(
+        true,
+        null,
+        null,
+        frozenError(
+          'RUNTIME_REMOTE_PUBLICATION_MODULE_UNAVAILABLE',
+          'Runtime remote publication modules are not available.',
+          null
+        )
+      );
+    }
+
+    var client;
+    try {
+      client = clientFactory.createClient({
+        contract: contract,
+        endpoint: text(configState.value.endpoint),
+        timeoutMs: hasOwn(configState.value, 'timeoutMs') ? Number(configState.value.timeoutMs) : undefined
+      });
+    } catch (clientError) {
+      return selection(
+        true,
+        null,
+        null,
+        frozenError(
+          'RUNTIME_REMOTE_PUBLICATION_CLIENT_CREATE_FAILED',
+          String(clientError && clientError.message || clientError || 'Runtime remote publication client creation failed.'),
+          null
+        )
+      );
+    }
+
+    var readers;
+    try {
+      readers = readersFactory.createRemotePublicationReaders({
+        remoteClient: client,
+        campaignId: campaignId,
+        publicationId: publicationId
+      });
+    } catch (readersError) {
+      return selection(
+        true,
+        null,
+        client,
+        frozenError(
+          'RUNTIME_REMOTE_PUBLICATION_READERS_CREATE_FAILED',
+          String(readersError && readersError.message || readersError || 'Runtime remote publication readers creation failed.'),
+          null
+        )
+      );
+    }
+
+    if (!validReaders(readers)) {
+      return selection(
+        true,
+        null,
+        client,
+        frozenError(
+          'RUNTIME_REMOTE_PUBLICATION_READERS_INVALID',
+          'Runtime remote publication readers do not expose the required interface.',
+          null
+        )
+      );
+    }
+
+    return selection(true, readers, client, null);
+  }
+
+  window.CRIOS_RUNTIME_REMOTE_PUBLICATION_BOOTSTRAP = Object.freeze({
+    version: VERSION,
+    configGlobal: CONFIG_GLOBAL,
+    createReaderSelection: createReaderSelection
+  });
+})();
+
+/* CRIOS bundle runtime-domain (sloppy), generado por tools/build-runtime-bundles.js. No editar a mano.
+ * Primer archivo: js/runtime/trace-core.js */

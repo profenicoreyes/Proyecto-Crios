@@ -359,12 +359,78 @@ check(lockHeld===0,'all state locks released');
   const noCache=call(request('getLiveRoomGameState','cache-get-5',{roomId:cacheRoom,participantId:'host-cache',capabilityToken:token('host-cache')}));
   check(noCache.success,'state read works when the cache service fails');
   global.CacheService=originalCache;
+  // Completing a mission verifies the publication and hashes before the lock, never inside it.
+  const readerLockStates=[];
+  const originalDigest=Utilities.computeDigest;
+  let digestsInsideLock=0;
+  global.leerPublicacionVerificadaRemota=(book,publicationId)=>{readerLockStates.push(lockHeld);return originalReader(book,publicationId)};
+  Utilities.computeDigest=function(alg,text){if(lockHeld>0)digestsInsideLock+=1;return originalDigest.call(this,alg,text)};
+  check(call(request('joinLiveRoom','cache-join',{roomId:cacheRoom,participantId:'player-cache',capabilityToken:token('player-cache')})).success,'cache player joined');
+  const completed=call(request('completeLiveRoomMission','cache-complete',{roomId:cacheRoom,participantId:'player-cache',capabilityToken:token('player-cache'),missionId:'energy'}));
+  check(completed.success&&completed.data.changed===true,'prepared completion succeeds');
+  equal(completed.data.gameState.completedMissionIds,['energy'],'prepared completion stores the mission');
+  equal(readerLockStates,[0],'completion verifies the publication once, outside the lock');
+  equal(digestsInsideLock,0,'completion hashes are computed outside the lock');
+  Utilities.computeDigest=originalDigest;
   global.leerPublicacionVerificadaRemota=originalReader;
 }
 equal(lockWaits,lockReleases,'state locks balanced');
 check(CRIOS_LIVE_ROOM_OPERATIONS.GET_ROSTER==='getLiveRoomRoster','existing presence operation set preserved');
 check(typeof procesarGetRosterLiveRoomRemota==='function','existing roster backend preserved');
 check(!book.getSheetByName('CRIOS_SALA_ESTADO').rows.flat().join('|').includes('capabilityToken'),'state sheet contains no capability field');
+
+// Daily cleanup removes rooms expired for more than 24 h, their presences and state, and old requests.
+{
+  const cleanBook=new MockBook();
+  const originalSpreadsheet=global.SpreadsheetApp;
+  global.SpreadsheetApp={getActiveSpreadsheet:()=>cleanBook};
+  const mk=(id,campaign,pub,at)=>{now=at;const res=call(request('createLiveRoom','clean-create-'+id,{campaignId:campaign,publicationId:pub,participantId:'host-'+id,capabilityToken:token('host-'+id)}));check(res.success,'cleanup room '+id+' created');return res.data.room.roomId};
+  const oldRoom=mk('old','campaign-1','pub-1','2026-09-01T10:00:00.000Z');
+  check(call(request('joinLiveRoom','clean-join-old',{roomId:oldRoom,participantId:'p-old',capabilityToken:token('p-old')})).success,'old room player joined');
+  check(call(request('completeLiveRoomMission','clean-complete-old',{roomId:oldRoom,participantId:'p-old',capabilityToken:token('p-old'),missionId:'energy'})).success,'old room progress stored');
+  const formulaRoom=mk('formula','=campaign','pub-formula','2026-09-02T09:00:00.000Z');
+  const recentRoom=mk('recent','campaign-1','pub-1','2026-09-02T11:30:00.000Z');
+  check(call(request('joinLiveRoom','clean-join-recent',{roomId:recentRoom,participantId:'p-recent',capabilityToken:token('p-recent')})).success,'recent room player joined');
+  const sheetRows=name=>{const sheet=cleanBook.getSheetByName(name);return sheet.getLastRow()<2?[]:sheet.getRange(2,1,sheet.getLastRow()-1,sheet.rows[0].length).getDisplayValues()};
+  const roomsBefore=sheetRows('CRIOS_SALAS').length,requestsBefore=sheetRows('CRIOS_SALA_SOLICITUDES').length;
+  equal(roomsBefore,3,'three rooms before cleanup');
+  const summary=limpiarLiveRoomsVencidasRemota(cleanBook,'2026-09-02T12:00:00.000Z');
+  equal(summary,{rooms:1,presences:2,gameStates:1,requests:3},'cleanup removes only the room expired for more than a day and its rows');
+  equal(sheetRows('CRIOS_SALAS').map(row=>row[0]),[formulaRoom,recentRoom],'recent and recently-expired rooms kept in order');
+  check(!sheetRows('CRIOS_SALA_PRESENCIAS').some(row=>row[0]===oldRoom),'old room presences removed');
+  equal(sheetRows('CRIOS_SALA_PRESENCIAS').length,3,'other presences kept');
+  equal(sheetRows('CRIOS_SALA_ESTADO').length,0,'old room game state removed');
+  equal(sheetRows('CRIOS_SALA_SOLICITUDES').length,requestsBefore-3,'only requests older than a day removed');
+  equal(cleanBook.getSheetByName('CRIOS_SALAS').getCell(1,1),"'=campaign",'kept formula-like values stay escaped');
+  equal(leerLiveRoomRemota(cleanBook,recentRoom).room.status,'active','kept room still readable');
+  now='2026-09-02T11:35:00.000Z';
+  check(call(request('heartbeatLiveRoom','clean-hb-recent',{roomId:recentRoom,participantId:'p-recent',capabilityToken:token('p-recent')})).success,'kept room still works after cleanup');
+  equal(limpiarLiveRoomsVencidasRemota(cleanBook,'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0},'cleanup is idempotent');
+  equal(limpiarLiveRoomsVencidasRemota(new MockBook(),'2026-09-02T12:00:00.000Z'),{rooms:0,presences:0,gameStates:0,requests:0},'cleanup tolerates missing sheets');
+  const originalLock=global.LockService;let tried=0,released=0;
+  global.LockService={getScriptLock:()=>({tryLock(){tried+=1;return false},releaseLock(){released+=1}})};
+  equal(limpiezaDiariaLiveRoom(),{skipped:true},'daily cleanup skips when the lock is busy');
+  equal(released,0,'skipped cleanup releases nothing');
+  global.LockService={getScriptLock:()=>({tryLock(){tried+=1;return true},releaseLock(){released+=1}})};
+  const originalLog=console.log;console.log=()=>{};
+  now='2026-09-05T12:00:00.000Z';
+  const daily=limpiezaDiariaLiveRoom();
+  console.log=originalLog;
+  equal(daily.rooms,2,'daily cleanup removes rooms once they are a day past expiry');
+  equal(released,1,'daily cleanup releases the lock');
+  global.LockService=originalLock;
+  const created=[],deleted=[];
+  global.ScriptApp={
+    getProjectTriggers:()=>[{getHandlerFunction:()=>'limpiezaDiariaLiveRoom',id:'old'},{getHandlerFunction:()=>'otherHandler',id:'other'}],
+    deleteTrigger:trigger=>deleted.push(trigger.id),
+    newTrigger:name=>{const spec={name};const builder={timeBased(){return builder},everyDays(days){spec.days=days;return builder},atHour(hour){spec.hour=hour;return builder},create(){created.push(spec)}};return builder}
+  };
+  instalarLimpiezaDiariaLiveRoom();
+  equal(deleted,['old'],'installer replaces only the previous cleanup trigger');
+  equal(created,[{name:'limpiezaDiariaLiveRoom',days:1,hour:3}],'installer schedules the cleanup daily at 3');
+  delete global.ScriptApp;
+  global.SpreadsheetApp=originalSpreadsheet;
+}
 
 console.log('LIVE_ROOM_GAME_STATE_BACKEND_TEST_STATUS='+(failed?'FAIL':'PASS'));
 console.log('LIVE_ROOM_GAME_STATE_BACKEND_TEST_TOTAL='+total);

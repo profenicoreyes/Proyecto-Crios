@@ -6,7 +6,7 @@ const path = require('path');
 const root = process.argv[2] || path.resolve(__dirname, '..');
 const crios = fs.readFileSync(path.join(root, 'js/crios.js'), 'utf8');
 const player = fs.readFileSync(path.join(root, 'js/runtime/live-room/runtime-live-room-player.js'), 'utf8');
-const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const index = require(path.resolve(root, 'tools', 'build-runtime-bundles.js')).readEffectiveRuntimeHtml(path.resolve(root));
 const studio = fs.readFileSync(path.join(root, 'studio/index.html'), 'utf8');
 const host = fs.readFileSync(path.join(root, 'host/index.html'), 'utf8');
 let total = 0;
@@ -40,7 +40,7 @@ const scripts = [
   'js/live-room/realtime/firebase-live-room-realtime-provider.js',
   'js/crios.js',
   'js/runtime/live-room/runtime-live-room-game-state-coordinator.js',
-  'js/runtime/live-room/runtime-live-room-player.js?v=20260819game-state'
+  'js/runtime/live-room/runtime-live-room-player.js'
 ];
 
 scripts.forEach((script) => {

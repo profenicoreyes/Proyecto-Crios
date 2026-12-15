@@ -381,6 +381,38 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   global.LockService = originalLockService;
   equal(CRIOS_LIVE_ROOM_LOCK_WAIT_MS, 10000, 'lock wait stays at ten seconds');
 }
+// Pure and read-only work happens before the script lock, so the critical section stays short.
+{
+  const originalReader = global.leerPublicacionVerificadaRemota;
+  const originalDigest = Utilities.computeDigest;
+  const readerLockStates = [];
+  let digestsInsideLock = 0;
+  global.leerPublicacionVerificadaRemota = (bookArg, publicationId) => { readerLockStates.push(lockHeld); return originalReader(bookArg, publicationId); };
+  Utilities.computeDigest = function(alg, text) { if (lockHeld > 0) digestsInsideLock += 1; return originalDigest.call(this, alg, text); };
+  now = '2026-08-14T09:00:00.000Z';
+  const prepCreate = request('createLiveRoom', 'req-prep-create', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'host-prep', capabilityToken: token('host-prep') });
+  const prepCreated = call(prepCreate);
+  check(prepCreated.success, 'prepared create succeeds');
+  equal(readerLockStates, [0], 'create verifies the publication once, before taking the lock');
+  const prepRoom = prepCreated.data.room.roomId;
+  check(call(request('joinLiveRoom', 'req-prep-join', { roomId: prepRoom, participantId: 'player-prep', capabilityToken: token('player-prep') })).success, 'prepared join succeeds');
+  check(call(request('heartbeatLiveRoom', 'req-prep-hb', { roomId: prepRoom, participantId: 'player-prep', capabilityToken: token('player-prep') })).success, 'prepared heartbeat succeeds');
+  equal(digestsInsideLock, 0, 'request and capability hashes are computed outside the lock');
+  readerLockStates.length = 0;
+  const unavailable = call(request('createLiveRoom', 'req-prep-missing', { campaignId: 'campaign-1', publicationId: 'pub-missing', participantId: 'host-prep-2', capabilityToken: token('host-prep-2') }));
+  equal(unavailable.error && unavailable.error.code, 'PUBLICATION_UNAVAILABLE', 'missing publication still rejected after pre-lock read');
+  equal(readerLockStates, [0], 'missing publication is not read again inside the lock');
+  const replayed = call(prepCreate);
+  equal(replayed.data, prepCreated.data, 'create replay still answers the stored result');
+  global.leerPublicacionVerificadaRemota = (bookArg, publicationId) => { throw new Error('resolver failure ' + publicationId); };
+  const waitsBefore = lockWaits;
+  const failedPrep = call(request('createLiveRoom', 'req-prep-throw', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'host-prep-3', capabilityToken: token('host-prep-3') }));
+  equal(failedPrep.error && failedPrep.error.code, 'SERVER_ERROR', 'pre-lock failure is a server error');
+  equal(failedPrep.error && failedPrep.error.retryable, true, 'pre-lock failure is retryable');
+  equal(lockWaits, waitsBefore, 'pre-lock failure never takes the lock');
+  global.leerPublicacionVerificadaRemota = originalReader;
+  Utilities.computeDigest = originalDigest;
+}
 check(lockHeld === 0, 'all LiveRoom locks released');
 check(lockWaits === lockReleases, 'LiveRoom locks balanced');
 

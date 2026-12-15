@@ -295,7 +295,7 @@ function autorizarParticipanteEstadoJuegoLiveRoomRemota(libro, payload, role) {
   if (!almacenada) {
     return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.PARTICIPANT_UNAVAILABLE, message: 'LiveRoom participant is unavailable.'};
   }
-  const recibido = sha256LiveRoomRemota(payload.capabilityToken);
+  const recibido = hashCapabilityLiveRoomRemota(payload.capabilityToken);
   if (!compararConstanteLiveRoomRemota(almacenada.capabilityHash, recibido)) {
     return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.CAPABILITY_INVALID, message: 'LiveRoom participant capability is invalid.'};
   }
@@ -305,7 +305,7 @@ function autorizarParticipanteEstadoJuegoLiveRoomRemota(libro, payload, role) {
   return {ok: true, presence: almacenada.presence};
 }
 
-function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, role, soloLectura) {
+function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, role, soloLectura, ordenPrevio) {
   const estadoRoom = expirarSiCorrespondeLiveRoomRemota(
     libro,
     leerLiveRoomRemota(libro, solicitud.payload.roomId),
@@ -322,7 +322,11 @@ function resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, rol
   if (!autorizacion.ok) {
     return {ok: false, response: crearRespuestaLiveRoomRemota(solicitud, false, null, autorizacion.code, autorizacion.message, false)};
   }
-  const publication = resolverOrdenMisionesEstadoJuegoLiveRoomRemota(libro, estadoRoom.room);
+  const publication = ordenPrevio &&
+      ordenPrevio.campaignId === estadoRoom.room.campaignId &&
+      ordenPrevio.publicationId === estadoRoom.room.publicationId
+    ? {ok: true, missionOrder: ordenPrevio.missionOrder.slice()}
+    : resolverOrdenMisionesEstadoJuegoLiveRoomRemota(libro, estadoRoom.room);
   if (!publication.ok) {
     return {ok: false, response: crearRespuestaLiveRoomRemota(solicitud, false, null, publication.code, publication.message, false)};
   }
@@ -337,9 +341,9 @@ function procesarGetEstadoJuegoLiveRoomRemota(libro, solicitud) {
   return crearRespuestaLiveRoomRemota(solicitud, true, {gameState: gameState});
 }
 
-function procesarCompletarMisionLiveRoomRemota(libro, solicitud, requestHash) {
+function procesarCompletarMisionLiveRoomRemota(libro, solicitud, requestHash, ordenPrevio) {
   const nowIso = ahoraIsoLiveRoomRemota();
-  const contexto = resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, 'player');
+  const contexto = resolverContextoEstadoJuegoLiveRoomRemota(libro, solicitud, nowIso, 'player', false, ordenPrevio);
   if (!contexto.ok) return contexto.response;
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
@@ -391,14 +395,30 @@ function procesarSolicitudEstadoJuegoLiveRoomRemota(solicitud) {
     }
   }
 
+  // Hashes y orden de misiones (publicación inmutable) se preparan antes del candado.
+  let libro;
+  let requestHash;
+  let ordenPrevio = null;
+  try {
+    libro = SpreadsheetApp.getActiveSpreadsheet();
+    requestHash = hashSolicitudLiveRoomRemota(solicitud);
+    hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
+    const roomPrevia = leerLiveRoomRemota(libro, solicitud.payload.roomId);
+    if (roomPrevia) {
+      const orden = resolverOrdenMisionesEstadoJuegoLiveRoomRemota(libro, roomPrevia.room);
+      // La publicación de una sala nunca cambia: el orden verificado vale dentro del candado.
+      if (orden.ok) ordenPrevio = {campaignId: roomPrevia.room.campaignId, publicationId: roomPrevia.room.publicationId, missionOrder: orden.missionOrder};
+    }
+  } catch (error) {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom game-state server failure.', true);
+  }
+
   const bloqueo = LockService.getScriptLock();
   let bloqueoTomado = false;
   try {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
-    const libro = SpreadsheetApp.getActiveSpreadsheet();
-    const requestHash = hashSolicitudLiveRoomRemota(solicitud);
-    return procesarCompletarMisionLiveRoomRemota(libro, solicitud, requestHash);
+    return procesarCompletarMisionLiveRoomRemota(libro, solicitud, requestHash, ordenPrevio);
   } catch (error) {
     return crearRespuestaLiveRoomRemota(
       solicitud,

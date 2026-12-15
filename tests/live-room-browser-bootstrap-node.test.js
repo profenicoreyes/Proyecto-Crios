@@ -198,11 +198,20 @@ const studioScripts = [
   '../js/studio/studio.js?v=20260812a3003b7c2'
 ];
 
-runtimeScripts.forEach((src) => ok(runtimeHtml.includes('<script src="' + src + '"></script>'), 'runtime loads ' + src));
+// The student page loads most scripts through generated bundles; expand them to the
+// effective load order (tools/build-runtime-bundles.js keeps index.html in sync).
+const runtimeBundles = require(path.resolve(root, 'tools', 'build-runtime-bundles.js'));
+const runtimeLoadOrder = [];
+runtimeBundles.RUNTIME_LAYOUT.forEach((entry) => {
+  const tagSrc = entry.file || ('js/dist/' + entry.bundle + '.bundle.js');
+  if (runtimeHtml.includes('<script src="' + tagSrc)) runtimeLoadOrder.push(...(entry.file ? [entry.file] : entry.files));
+});
+const runtimeLoadText = runtimeLoadOrder.join('\n');
+runtimeScripts.forEach((src) => ok(runtimeLoadOrder.includes(src), 'runtime loads ' + src));
 studioScripts.forEach((src) => ok(studioHtml.includes('<script src="' + src + '"></script>'), 'studio loads ' + src));
-for (let i = 1; i < runtimeScripts.length; i += 1) ok(runtimeHtml.indexOf(runtimeScripts[i - 1]) < runtimeHtml.indexOf(runtimeScripts[i]), 'runtime script order ' + i);
+for (let i = 1; i < runtimeScripts.length; i += 1) ok(runtimeLoadOrder.indexOf(runtimeScripts[i - 1]) < runtimeLoadOrder.indexOf(runtimeScripts[i]), 'runtime script order ' + i);
 for (let i = 1; i < studioScripts.length; i += 1) ok(studioHtml.indexOf(studioScripts[i - 1]) < studioHtml.indexOf(studioScripts[i]), 'studio script order ' + i);
-eq((runtimeHtml.match(/live-room-browser-bootstrap\.js/g) || []).length, 1, 'runtime bootstrap loaded once');
+eq((runtimeLoadText.match(/live-room-browser-bootstrap\.js/g) || []).length, 1, 'runtime bootstrap loaded once');
 eq((studioHtml.match(/live-room-browser-bootstrap\.js/g) || []).length, 1, 'studio bootstrap loaded once');
 ok(!runtimeHtml.includes('capabilityToken'), 'runtime html contains no capability token');
 ok(!studioHtml.includes('capabilityToken'), 'studio html contains no capability token');

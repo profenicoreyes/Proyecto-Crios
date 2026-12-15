@@ -415,10 +415,10 @@ function createDeferred() {
     eq(state.launch,null,'not requested stores no launch');
   }
 
-  const index = fs.readFileSync(path.join(root,'index.html'),'utf8');
+  const index = require(path.resolve(root,'tools','build-runtime-bundles.js')).readEffectiveRuntimeHtml(path.resolve(root));
   const realtimeBoundaryScript = '<script src="js/live-room/realtime/live-room-realtime-transport.js"></script>';
   const firebaseProviderScript = '<script src="js/live-room/realtime/firebase-live-room-realtime-provider.js"></script>';
-  const playerScript = '<script src="js/runtime/live-room/runtime-live-room-player.js?v=20260819game-state"></script>';
+  const playerScript = '<script src="js/runtime/live-room/runtime-live-room-player.js"></script>';
   check(index.includes(realtimeBoundaryScript),'runtime index loads realtime boundary');
   check(index.includes(firebaseProviderScript),'runtime index loads Firebase provider adapter');
   check(index.includes(playerScript),'runtime index loads player module');

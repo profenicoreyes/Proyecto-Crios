@@ -637,10 +637,79 @@ function verificarIntegridadPublicacionRemota(publication) {
   return sha256PublicacionRemota(canonical) === publication.contentHash;
 }
 
+const CRIOS_PUBLICATION_READ_CACHE_PREFIX = 'CRIOS_PUB_READ_V1_';
+const CRIOS_PUBLICATION_READ_CACHE_SECONDS = 21600;
+const CRIOS_PUBLICATION_READ_CACHE_PART_CHARS = 30000;
+const CRIOS_PUBLICATION_READ_CACHE_MAX_CHARS = 900000;
+
+function cacheLecturaPublicacionRemota() {
+  try {
+    return typeof CacheService !== 'undefined' && CacheService ? CacheService.getScriptCache() : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function claveCacheLecturaPublicacionRemota(publicationId) {
+  return CRIOS_PUBLICATION_READ_CACHE_PREFIX + sha256PublicacionRemota(String(publicationId));
+}
+
+function leerPublicacionCacheadaRemota(publicationId) {
+  const cache = cacheLecturaPublicacionRemota();
+  if (!cache) return null;
+  try {
+    const clave = claveCacheLecturaPublicacionRemota(publicationId);
+    const meta = JSON.parse(cache.get(clave) || 'null');
+    if (!esObjetoPlanoPublicacionRemota(meta) || !Number.isSafeInteger(meta.parts) || meta.parts < 1 ||
+        meta.parts > Math.ceil(CRIOS_PUBLICATION_READ_CACHE_MAX_CHARS / CRIOS_PUBLICATION_READ_CACHE_PART_CHARS) ||
+        !Number.isSafeInteger(meta.length)) return null;
+    let texto = '';
+    for (let indice = 0; indice < meta.parts; indice += 1) {
+      const parte = cache.get(clave + '_' + indice);
+      if (typeof parte !== 'string') return null;
+      texto += parte;
+    }
+    if (texto.length !== meta.length) return null;
+    const almacenada = JSON.parse(texto);
+    if (!almacenada || !almacenada.publication || almacenada.publication.publicationId !== publicationId ||
+        !almacenada.record || almacenada.record.status !== 'PUBLISHED') return null;
+    return almacenada;
+  } catch (error) {
+    return null;
+  }
+}
+
+function guardarPublicacionCacheadaRemota(publicationId, almacenada) {
+  const cache = cacheLecturaPublicacionRemota();
+  if (!cache) return;
+  try {
+    const texto = JSON.stringify(almacenada);
+    if (texto.length > CRIOS_PUBLICATION_READ_CACHE_MAX_CHARS) return;
+    const clave = claveCacheLecturaPublicacionRemota(publicationId);
+    const partes = Math.max(1, Math.ceil(texto.length / CRIOS_PUBLICATION_READ_CACHE_PART_CHARS));
+    for (let indice = 0; indice < partes; indice += 1) {
+      cache.put(
+        clave + '_' + indice,
+        texto.slice(indice * CRIOS_PUBLICATION_READ_CACHE_PART_CHARS, (indice + 1) * CRIOS_PUBLICATION_READ_CACHE_PART_CHARS),
+        CRIOS_PUBLICATION_READ_CACHE_SECONDS
+      );
+    }
+    // La entrada índice se escribe al final: sin ella las partes se ignoran.
+    cache.put(clave, JSON.stringify({parts: partes, length: texto.length}), CRIOS_PUBLICATION_READ_CACHE_SECONDS);
+  } catch (error) {
+    // La caché es solo una optimización: si falla, la próxima lectura va a la planilla.
+  }
+}
+
+// Las publicaciones son inmutables: una vez leída y verificada, se guarda en caché para que
+// muchos alumnos entrando a la vez no relean y vuelvan a verificar todos los bloques.
 function leerPublicacionVerificadaRemota(libro, publicationId) {
+  const cacheada = leerPublicacionCacheadaRemota(publicationId);
+  if (cacheada) return cacheada;
   try {
     const almacenada = leerPublicacionPorIdRemota(libro, publicationId);
     if (!almacenada || !verificarIntegridadPublicacionRemota(almacenada.publication)) return null;
+    guardarPublicacionCacheadaRemota(publicationId, almacenada);
     return almacenada;
   } catch (error) {
     return null;

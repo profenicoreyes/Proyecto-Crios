@@ -139,6 +139,36 @@ function hashSolicitudLiveRoomRemota(solicitud) {
   return sha256LiveRoomRemota(JSON.stringify(ordenarRecursivamenteLiveRoomRemota(solicitud)));
 }
 
+// Memoria corta de hashes de capability: el hash se calcula antes de pedir el candado y,
+// dentro de la sección crítica, se reutiliza sin volver a calcularlo.
+const CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO = new Map();
+const CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO_MAX = 16;
+
+function hashCapabilityLiveRoomRemota(capabilityToken) {
+  const clave = String(capabilityToken);
+  if (CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.has(clave)) return CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.get(clave);
+  const hash = sha256LiveRoomRemota(clave);
+  if (CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.size >= CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO_MAX) {
+    CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.delete(CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.keys().next().value);
+  }
+  CRIOS_LIVE_ROOM_CAPABILITY_HASH_MEMO.set(clave, hash);
+  return hash;
+}
+
+// Trabajo puro o de solo lectura que no necesita el candado global: se hace antes de
+// pedirlo para que la sección crítica dure lo menos posible.
+function prepararSolicitudLiveRoomRemota(libro, solicitud) {
+  const preparado = {requestHash: hashSolicitudLiveRoomRemota(solicitud), publicacion: undefined};
+  if (solicitud.payload && typeof solicitud.payload.capabilityToken === 'string') {
+    hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
+  }
+  if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE && typeof leerPublicacionVerificadaRemota === 'function') {
+    // Las publicaciones son inmutables: verificarlas fuera del candado no cambia el resultado.
+    preparado.publicacion = leerPublicacionVerificadaRemota(libro, solicitud.payload.publicationId);
+  }
+  return preparado;
+}
+
 function ahoraIsoLiveRoomRemota() {
   return new Date().toISOString();
 }
@@ -445,14 +475,16 @@ function tocarRoomLiveRoomRemota(room, nowIso) {
   return room;
 }
 
-function procesarCrearLiveRoomRemota(libro, solicitud, requestHash) {
+function procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado) {
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
 
   if (typeof leerPublicacionVerificadaRemota !== 'function') {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'Publication resolver is unavailable.', false);
   }
-  const almacenada = leerPublicacionVerificadaRemota(libro, solicitud.payload.publicationId);
+  const almacenada = preparado && preparado.publicacion !== undefined
+    ? preparado.publicacion
+    : leerPublicacionVerificadaRemota(libro, solicitud.payload.publicationId);
   if (!almacenada || almacenada.publication.campaignId !== solicitud.payload.campaignId) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PUBLICATION_UNAVAILABLE, 'Publication is unavailable for LiveRoom creation.', false);
   }
@@ -463,7 +495,7 @@ function procesarCrearLiveRoomRemota(libro, solicitud, requestHash) {
   const room = crearRoomSnapshotLiveRoomRemota(roomId, solicitud.payload.campaignId, solicitud.payload.publicationId, nowIso);
   const presence = crearPresenciaSnapshotLiveRoomRemota(roomId, solicitud.payload.participantId, 'host', nowIso);
   escribirLiveRoomRemota(libro, room);
-  escribirPresenciaLiveRoomRemota(libro, presence, sha256LiveRoomRemota(solicitud.payload.capabilityToken));
+  escribirPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
   const data = {room: room, presence: presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
@@ -486,7 +518,7 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
 
   const presence = crearPresenciaSnapshotLiveRoomRemota(estado.room.roomId, solicitud.payload.participantId, 'player', nowIso);
   tocarRoomLiveRoomRemota(estado.room, nowIso);
-  escribirPresenciaLiveRoomRemota(libro, presence, sha256LiveRoomRemota(solicitud.payload.capabilityToken));
+  escribirPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
   escribirLiveRoomRemota(libro, estado.room);
   const data = {room: estado.room, presence: presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
@@ -504,7 +536,7 @@ function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
 
   const almacenada = leerPresenciaLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId);
   if (!almacenada) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PARTICIPANT_UNAVAILABLE, 'LiveRoom participant is unavailable.', false);
-  const recibido = sha256LiveRoomRemota(solicitud.payload.capabilityToken);
+  const recibido = hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
   if (!compararConstanteLiveRoomRemota(almacenada.capabilityHash, recibido)) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.CAPABILITY_INVALID, 'LiveRoom participant capability is invalid.', false);
   }
@@ -534,7 +566,7 @@ function procesarGetRosterLiveRoomRemota(libro, solicitud) {
 
   const almacenada = leerPresenciaLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId);
   if (!almacenada) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PARTICIPANT_UNAVAILABLE, 'LiveRoom participant is unavailable.', false);
-  const recibido = sha256LiveRoomRemota(solicitud.payload.capabilityToken);
+  const recibido = hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
   if (!compararConstanteLiveRoomRemota(almacenada.capabilityHash, recibido)) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.CAPABILITY_INVALID, 'LiveRoom participant capability is invalid.', false);
   }
@@ -547,6 +579,79 @@ function procesarGetRosterLiveRoomRemota(libro, solicitud) {
     room: estado.room,
     roster: crearRosterSnapshotLiveRoomRemota(participants, nowIso)
   });
+}
+
+const CRIOS_LIVE_ROOM_CLEANUP_RETENTION_MS = 24 * 60 * 60 * 1000;
+const CRIOS_LIVE_ROOM_CLEANUP_HANDLER = 'limpiezaDiariaLiveRoom';
+const CRIOS_LIVE_ROOM_CLEANUP_LOCK_WAIT_MS = 30000;
+
+// Reescribe las filas de datos de una hoja dejando solo las que cumplen el filtro.
+// Las filas sobrantes se vacían en lugar de borrarse una por una.
+function filtrarFilasHojaLiveRoomRemota(hoja, columnas, conservar) {
+  if (!hoja || hoja.getLastRow() < 2) return 0;
+  const total = hoja.getLastRow() - 1;
+  const rango = hoja.getRange(2, 1, total, columnas);
+  const filas = rango.getDisplayValues();
+  const conservadas = filas.filter(conservar);
+  const eliminadas = filas.length - conservadas.length;
+  if (!eliminadas) return 0;
+  const vacia = new Array(columnas).fill('');
+  // Se reescribe con la misma protección contra fórmulas que usan las escrituras normales.
+  rango.setValues(conservadas.map(fila => fila.map(textoCeldaLiveRoomRemota))
+    .concat(new Array(eliminadas).fill(null).map(() => vacia.slice())));
+  return eliminadas;
+}
+
+// Borra salas vencidas hace más de 24 h (con sus presencias y estado de juego) y las
+// solicitudes procesadas de más de 24 h. No toca resultados ni publicaciones.
+function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
+  const limite = Date.parse(nowIso) - CRIOS_LIVE_ROOM_CLEANUP_RETENTION_MS;
+  const resumen = {rooms: 0, presences: 0, gameStates: 0, requests: 0};
+  const hojaSalas = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.ROOMS, CRIOS_LIVE_ROOM_HEADERS.ROOMS);
+  const salasBorradas = new Set();
+  resumen.rooms = filtrarFilasHojaLiveRoomRemota(hojaSalas, CRIOS_LIVE_ROOM_HEADERS.ROOMS.length, fila => {
+    const expiresMs = Date.parse(String(fila[5]));
+    const vencida = Number.isFinite(expiresMs) && expiresMs < limite;
+    if (vencida) salasBorradas.add(String(fila[0]));
+    return !vencida;
+  });
+  if (salasBorradas.size) {
+    const hojaPresencias = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
+    resumen.presences = filtrarFilasHojaLiveRoomRemota(hojaPresencias, CRIOS_LIVE_ROOM_HEADERS.PRESENCES.length,
+      fila => !salasBorradas.has(String(fila[0])));
+    if (typeof CRIOS_LIVE_ROOM_GAME_STATE_SHEET === 'string' && typeof CRIOS_LIVE_ROOM_GAME_STATE_HEADERS !== 'undefined') {
+      const hojaEstado = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GAME_STATE_SHEET, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS);
+      resumen.gameStates = filtrarFilasHojaLiveRoomRemota(hojaEstado, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS.length,
+        fila => !salasBorradas.has(String(fila[0])));
+    }
+  }
+  const hojaSolicitudes = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
+  resumen.requests = filtrarFilasHojaLiveRoomRemota(hojaSolicitudes, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length, fila => {
+    const creadaMs = Date.parse(String(fila[4]));
+    return !(Number.isFinite(creadaMs) && creadaMs < limite);
+  });
+  return resumen;
+}
+
+// Punto de entrada del disparador diario. Si el candado está ocupado, se saltea ese día.
+function limpiezaDiariaLiveRoom() {
+  const bloqueo = LockService.getScriptLock();
+  if (!bloqueo.tryLock(CRIOS_LIVE_ROOM_CLEANUP_LOCK_WAIT_MS)) return {skipped: true};
+  try {
+    const resumen = limpiarLiveRoomsVencidasRemota(SpreadsheetApp.getActiveSpreadsheet(), ahoraIsoLiveRoomRemota());
+    console.log('CRIOS LiveRoom cleanup: ' + JSON.stringify(resumen));
+    return resumen;
+  } finally {
+    bloqueo.releaseLock();
+  }
+}
+
+// Ejecutar UNA vez desde el editor de Apps Script para programar la limpieza a las 3 AM.
+function instalarLimpiezaDiariaLiveRoom() {
+  ScriptApp.getProjectTriggers()
+    .filter(disparador => disparador.getHandlerFunction() === CRIOS_LIVE_ROOM_CLEANUP_HANDLER)
+    .forEach(disparador => ScriptApp.deleteTrigger(disparador));
+  ScriptApp.newTrigger(CRIOS_LIVE_ROOM_CLEANUP_HANDLER).timeBased().everyDays(1).atHour(3).create();
 }
 
 function procesarSolicitudLiveRoomRemota(solicitud) {
@@ -570,6 +675,15 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     }
   }
 
+  let libro;
+  let preparado;
+  try {
+    libro = SpreadsheetApp.getActiveSpreadsheet();
+    preparado = prepararSolicitudLiveRoomRemota(libro, solicitud);
+  } catch (error) {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom server failure.', true);
+  }
+
   const bloqueo = LockService.getScriptLock();
   let bloqueoTomado = false;
   try {
@@ -577,9 +691,8 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     // en lugar de dejar que Apps Script devuelva una página HTML de error sin CORS.
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
-    const libro = SpreadsheetApp.getActiveSpreadsheet();
-    const requestHash = hashSolicitudLiveRoomRemota(solicitud);
-    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash);
+    const requestHash = preparado.requestHash;
+    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.UNSUPPORTED_OPERATION, 'LiveRoom operation is unsupported.', false);
