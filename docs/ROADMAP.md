@@ -370,6 +370,7 @@ Trabajo sin identificador de etapa, entregado en ramas que se aplican en orden s
 	- la sala se reescribe solo si su última actividad guardada tiene un minuto o más (`CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS`); mientras alguien siga conectado la sala no vence, y si todos se van vence entre 9 y 10 minutos después del último latido en lugar de exactamente 10;
 	- los latidos procesados se guardan en `CacheService` (6 h) para responder reintentos, en lugar de agregar una fila por latido a `CRIOS_SALA_SOLICITUDES`; crear sala, unirse y el estado de juego siguen registrándose en la hoja;
 	- la limpieza diaria ya no borra: copia cada fila quitada a `CRIOS_ARCHIVO_<hoja>` con `ARCHIVED_AT` antes de sacarla, y si el archivo falla no toca la hoja original.
+6. `feat/live-room-waiting-room` (`aa30f74`): Sala de espera: el alumno espera tras ingresar hasta que el docente toca Iniciar juego; operaciones startLiveRoom/getLiveRoomStart, hoja CRIOS_SALA_INICIOS; consola con Actualizar lista, lista cada 60 s y señales de presencia limitadas a 1 lectura cada 15 s. Pendiente: mostrar nombres en la consola.
 
 Medición previa (prueba T1, 6 usuarios): cada llamada a Apps Script tardaba entre 10 y 20 s (p50 12,6 s, p95 19,9 s). La hoja `CRIOS_SALA_SOLICITUDES` tenía 985 filas, casi todas de heartbeat. Hallazgo del 2026-12-15: hasta la versión 13 los resultados de alumnos se atendían en una implementación separada (versión 4, código previo a la modularización) que esperaba el mismo turno de proyecto que las salas, con `waitLock` de 10 s fuera de `try`.
 
@@ -389,6 +390,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | 2026-12-14 | Turno de salas dentro de `try` y lecturas sin turno (1 y 2) | `ebc04dd` | v12 en salas y publicaciones (pegado a mano); resultados seguía en v4 | — |
 | 2026-12-15 | Mejoras 3 y 4; `main` pasa de `9e42410` a `a9938bc` por avance rápido | `a9938bc` | v13 en las dos implementaciones (antes v12 y v4) | `clasp redeploy` a v12 y v4; `git revert 70c35cc..a9938bc` en `main` |
 | 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (instalado el 2026-12-15 por Nicolas desde el editor; corre a diario cerca de las 3:00, hora de Montevideo; para quitarlo: editor → Activadores → borrar el de limpiezaDiariaLiveRoom) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
+| 2026-12-15 | Sala de espera (6) | `aa30f74` | v15 en las dos implementaciones | `clasp redeploy` a v14 en las dos; `git revert aa30f74` en `main` (la hoja CRIOS_SALA_INICIOS puede quedar, no molesta) |
 
 Próximos pasos:
 
