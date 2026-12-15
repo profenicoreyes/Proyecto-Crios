@@ -388,7 +388,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | --- | --- | --- | --- | --- |
 | 2026-12-14 | Turno de salas dentro de `try` y lecturas sin turno (1 y 2) | `ebc04dd` | v12 en salas y publicaciones (pegado a mano); resultados seguía en v4 | — |
 | 2026-12-15 | Mejoras 3 y 4; `main` pasa de `9e42410` a `a9938bc` por avance rápido | `a9938bc` | v13 en las dos implementaciones (antes v12 y v4) | `clasp redeploy` a v12 y v4; `git revert 70c35cc..a9938bc` en `main` |
-| 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (pendiente: correr instalarLimpiezaDiariaLiveRoom en el editor) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
+| 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (instalado el 2026-12-15 por Nicolas desde el editor; corre a diario cerca de las 3:00, hora de Montevideo; para quitarlo: editor → Activadores → borrar el de limpiezaDiariaLiveRoom) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 
 Próximos pasos:
 
