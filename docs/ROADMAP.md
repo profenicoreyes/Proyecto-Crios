@@ -365,7 +365,7 @@ Trabajo sin identificador de etapa, entregado en ramas que se aplican en orden s
 	- los 59 scripts del juego se cargan en 5 paquetes generados por `tools/build-runtime-bundles.js` (ver `WORKFLOW.md`, sección 7);
 	- el SDK de Firebase se descarga solo al conectar una sala.
 4. `fix/results-save-lock` (`a9938bc`): el guardado de resultados (`Code.gs`) valida antes de pedir turno, usa el bloqueo del documento (separado del de las salas), espera hasta 25 s y, si no consigue turno, deja el envío en `CRIOS_RESULTADOS_PENDIENTES` para escribirlo en el siguiente guardado. Antes, un `waitLock` vencido descartaba el resultado sin aviso, porque el navegador envía con `no-cors` y no puede reintentar.
-5. `perf/light-heartbeat`:
+5. `perf/light-heartbeat` (`1bf6cff`):
 	- el latido (cada 2 minutos por participante) escribe solo `LAST_SEEN_AT` en la fila ya leída de la presencia;
 	- la sala se reescribe solo si su última actividad guardada tiene un minuto o más (`CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS`); mientras alguien siga conectado la sala no vence, y si todos se van vence entre 9 y 10 minutos después del último latido en lugar de exactamente 10;
 	- los latidos procesados se guardan en `CacheService` (6 h) para responder reintentos, en lugar de agregar una fila por latido a `CRIOS_SALA_SOLICITUDES`; crear sala, unirse y el estado de juego siguen registrándose en la hoja;
@@ -388,7 +388,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | --- | --- | --- | --- | --- |
 | 2026-12-14 | Turno de salas dentro de `try` y lecturas sin turno (1 y 2) | `ebc04dd` | v12 en salas y publicaciones (pegado a mano); resultados seguía en v4 | — |
 | 2026-12-15 | Mejoras 3 y 4; `main` pasa de `9e42410` a `a9938bc` por avance rápido | `a9938bc` | v13 en las dos implementaciones (antes v12 y v4) | `clasp redeploy` a v12 y v4; `git revert 70c35cc..a9938bc` en `main` |
-| 2026-12-15 | Latido liviano y limpieza con archivo (5) | `perf/light-heartbeat` | v14 en las dos implementaciones; disparador diario de limpieza | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
+| 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (pendiente: correr instalarLimpiezaDiariaLiveRoom en el editor) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 
 Próximos pasos:
 
