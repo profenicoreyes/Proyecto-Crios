@@ -2,7 +2,8 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
+  var CREATE_RETRY_DELAYS_MS = [2000, 5000];
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
   var ROSTER_REFRESH_INTERVAL_MS = 30 * 1000;
   var FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
@@ -279,7 +280,9 @@
       var publication = state.publication;
       var lifecycleGeneration = resetPresenceRequests();
       emit({status:'CREATING', busy:true, participantId:participantId, lastError:null});
-      var response = await client.createLiveRoom(publication.campaignId, publication.publicationId, participantId);
+      // En T1 (2026-12-16) crear la sala pasó los 30 s una vez sin otra carga: se reintenta
+      // el mismo pedido a los 2 y 5 s en lugar de mostrar el error al docente.
+      var response = await client.createLiveRoom(publication.campaignId, publication.publicationId, participantId, {retryDelaysMs:CREATE_RETRY_DELAYS_MS,isCancelled:function(){ return destroyed || lifecycleGeneration !== presenceRequestGeneration; }});
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration) return getState();
       if (!response || response.success !== true || !response.data || !response.data.room) {
         return emit({status:'ERROR', busy:false, room:null, participantId:null, playerHref:null, lastError:frozen(response && response.error || {code:'LIVE_ROOM_CREATE_FAILED', message:'No se pudo iniciar la partida.'})});

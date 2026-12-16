@@ -68,7 +68,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_STUDIO_LIVE_ROOM_HOST;
 
 check(Boolean(api), 'host API exported');
-equal(api.version, '1.3.0', 'version');
+equal(api.version, '1.4.0', 'version');
 equal(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 equal(api.rosterRefreshIntervalMs, 30000, 'roster refresh interval');
 equal(api.foregroundRefreshMinIntervalMs, 30000, 'foreground refresh min interval');

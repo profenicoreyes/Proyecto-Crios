@@ -1930,7 +1930,9 @@
       var request;
       try { request = contract.createLiveRoomRequest({campaignId:campaignId,publicationId:publicationId,participantId:participantId,capabilityToken:capability}, requestId); }
       catch (errorRequest) { return result(false, requestId, null, errorPayload('INVALID_REQUEST', String(errorRequest && errorRequest.message || errorRequest), false, null)); }
-      var response = await execute(request);
+      // Reintentar es seguro: es el mismo pedido (mismo requestId y misma credencial) y el
+      // servidor devuelve la sala ya creada en vez de crear otra.
+      var response = await executeWithRetry(request, call);
       if (!response.success) return response;
       var roomId = response.data && response.data.room ? response.data.room.roomId : '';
       var persistHostCapability = credentials && typeof credentials.setPersistent === 'function'
