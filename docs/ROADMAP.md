@@ -398,6 +398,8 @@ Medición posterior (T1, 5 alumnos + docente, 2026-12-15 noche, PC de casa, v15 
 
 Verificación (`h6`, 2026-12-16, con estos cambios): los 5 alumnos ingresaron, esperaron y entraron entre 4 y 8 s después de confirmarse "Iniciar juego"; 10 de 10 guardados de resultados `ok`; la misión del alumno 1 se registró. Lecturas de lista de la consola: 35 → 18; consultas de la sala de espera: 34 → 12; señales de presencia en Firebase: ~30 → 5. Tiempos: p50 7,5 s, p95 18,4 s (antes 7,8 s y 21,2 s). Regresión Node 40/40.
 
+8. `fix/heartbeat-quick-retry` (`46f928f`): si el latido del alumno falla, se reintenta una vez a los 20 s (`HEARTBEAT_RETRY_DELAY_MS`) en lugar de esperar los 2 min del próximo latido. Motivo: en `h7` (2026-12-16, 9:48-9:52 hora de Montevideo) hubo unos 4 minutos en que casi todas las llamadas se cortaban a los 30 s; un alumno encadenó dos latidos fallidos y quedó cerca de figurar desconectado (la presencia dura 5 min). Una medición sin carga justo después dio tiempos normales, así que fue un corte pasajero de la red o de Google. Verificación `h8`: 64 llamadas sin ninguna falla (p50 6,7 s, p95 12,5 s), los 5 alumnos entraron entre 4 y 6 s después de "Iniciar juego" y la misión se registró; la corrida se detuvo a los 2,5 min porque la PC se quedó sin memoria libre. Regresión Node 40/40 (prueba nueva del reintento).
+
 Pendiente del lado del servidor (requiere `clasp` desde la PC del trabajo): crear sala sigue en 12-28 s sin carga y los ingresos simultáneos todavía chocan con el turno (`SERVER_ERROR` reintentable, se recuperan solos). Cada llamada cuesta 2,5-3 s de base aunque no toque la planilla. Las hojas de salas comparten libro con los resultados; separarlas en otro libro, o pasar la presencia a Firebase, son los próximos pasos con más efecto.
 
 #### Registro de publicaciones (para rastrear y deshacer)
@@ -416,6 +418,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (instalado el 2026-12-15 por Nicolas desde el editor; corre a diario cerca de las 3:00, hora de Montevideo; para quitarlo: editor → Activadores → borrar el de limpiezaDiariaLiveRoom) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 | 2026-12-15 | Sala de espera (6) | `aa30f74` | v15 en las dos implementaciones | `clasp redeploy` a v14 en las dos; `git revert aa30f74` en `main` (la hoja CRIOS_SALA_INICIOS puede quedar, no molesta) |
 | 2026-12-16 | Correcciones de T1 (7); `main` pasa de `30fda4d` a `e8f5e6f` por avance rápido | `4bd48d1`, `e8f5e6f` | sin cambios (sigue v15) | `git revert e8f5e6f 4bd48d1` en `main` y push; respaldo previo en `Backups\main-before-t1-fixes-20261216.bundle` |
+| 2026-12-16 | Reintento rápido del latido (8) | `46f928f` | sin cambios (sigue v15) | `git revert 46f928f` en `main` y push; respaldo previo en `Backups\main-before-heartbeat-retry-20261216.bundle` |
 
 Próximos pasos:
 
