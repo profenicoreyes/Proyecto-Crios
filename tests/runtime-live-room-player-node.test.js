@@ -59,7 +59,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
 
 check(Boolean(api), 'API exported');
-eq(api.version, '1.6.0', 'version');
+eq(api.version, '1.7.0', 'version');
 eq(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 eq(api.contextKey, 'crios-live-room-player-context-v1', 'context key');
 eq(api.expiredMessage, 'Esta sesión finalizó por inactividad.', 'expired message');
@@ -194,9 +194,12 @@ function createDeferred() {
     await controller.heartbeat();
     eq(controller.getState().lastHeartbeatAt, 2000, 'manual heartbeat updates timestamp');
     eq(calls[calls.length-1][0], 'heartbeat', 'manual heartbeat remote call');
-    eq(realtimeSignals.length, 2, 'successful heartbeat emits realtime signal');
+    eq(realtimeSignals.length, 1, 'routine heartbeat does not emit a presence signal');
+    now = 2000 + api.heartbeatPresenceSignalAfterMs;
+    await controller.heartbeat();
+    eq(realtimeSignals.length, 2, 'late heartbeat emits realtime signal');
     eq(realtimeSignals[1].signal.eventId, 'evt-2', 'heartbeat signal gets fresh event id');
-    eq(realtimeSignals[1].signal.emittedAt, '1970-01-01T00:00:02.000Z', 'heartbeat signal timestamp follows successful heartbeat');
+    eq(realtimeSignals[1].signal.emittedAt, new Date(now).toISOString(), 'heartbeat signal timestamp follows successful heartbeat');
     controller.destroy();
     eq(realtimeDestroyed, 1, 'destroy tears down realtime transport');
     eq(timer.active(), false, 'destroy stops timer');
@@ -561,7 +564,7 @@ function createDeferred() {
     eq(startReads, 1, 'start checked once the player is in the room');
     eq(entered, 0, 'player stays out while the game has not started');
     eq(liveTimeouts().length, 1, 'next start check scheduled');
-    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 2500, 'start poll every ~30 s with jitter');
+    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 7500, 'start poll every 60-75 s with jitter');
 
     liveTimeouts()[0].fn(); await flush();
     eq(startReads, 2, 'poll checks again');
@@ -569,7 +572,7 @@ function createDeferred() {
 
     started = true;
     signalHandler({type:'presence-change'});
-    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 2500, 'presence signal does not trigger a start check');
+    eq(liveTimeouts()[0].ms, api.startPollIntervalMs + 7500, 'presence signal does not trigger a start check');
     signalHandler({type:'game-state-change'});
     const signalTimer = liveTimeouts();
     eq(signalTimer.length, 1, 'one pending check after the signal');

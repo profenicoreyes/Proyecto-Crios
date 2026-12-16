@@ -1549,13 +1549,26 @@ async function loadGroups(){
   try{
     traceAsyncScheduled('loadGroups', 'fetch-groups', null);
     const separator=RESULTS_ENDPOINT.includes('?')?'&':'?';
-    const response=await fetch(RESULTS_ENDPOINT+separator+'accion=grupos&_='+Date.now(),{
-      method:'GET',
-      cache:'no-store'
-    });
-    if(!response.ok) throw new Error('Respuesta '+response.status);
-
-    const data=await response.json();
+    // Con la clase entrando junta el servidor puede fallar una vez: se reintenta solo
+    // (a los 2 y 5 s) antes de mostrar el botón Reintentar.
+    const groupRetryDelaysMs=[2000,5000];
+    let response=null;
+    let data=null;
+    for(let attempt=0;;attempt+=1){
+      try{
+        response=await fetch(RESULTS_ENDPOINT+separator+'accion=grupos&_='+Date.now(),{
+          method:'GET',
+          cache:'no-store'
+        });
+        if(!response.ok) throw new Error('Respuesta '+response.status);
+        data=await response.json();
+        break;
+      }catch(groupError){
+        if(attempt>=groupRetryDelaysMs.length) throw groupError;
+        if(status) status.textContent='Reintentando la conexión con el curso…';
+        await new Promise(resolve=>setTimeout(resolve,groupRetryDelaysMs[attempt]));
+      }
+    }
     traceAsyncResolved('loadGroups', 'fetch-groups', {
       ok: Boolean(response.ok)
     });

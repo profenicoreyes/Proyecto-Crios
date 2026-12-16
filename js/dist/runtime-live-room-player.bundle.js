@@ -389,18 +389,22 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.6.0';
+  var VERSION = '1.7.0';
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
+  // Un latido de rutina no cambia quién está en la sala: solo se avisa a la consola si el
+  // latido anterior falló o si pasó tanto tiempo que el alumno ya pudo figurar como desconectado.
+  var HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS = 4 * 60 * 1000;
   var FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
   var CONTEXT_KEY = 'crios-live-room-player-context-v1';
   var EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
   var REALTIME_SIGNAL_TYPE = 'presence-change';
   var START_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
   var GAME_STATE_SIGNAL_TYPE = 'game-state-change';
-  // Sala de espera: mientras el docente no inicia, el alumno consulta cada ~30 s y además
-  // reacciona a la señal en tiempo real que publica la consola al iniciar.
-  var START_POLL_INTERVAL_MS = 30 * 1000;
-  var START_POLL_JITTER_MS = 5 * 1000;
+  // Sala de espera: el aviso principal es la señal en tiempo real que publica la consola al
+  // iniciar (en T1 los alumnos entraron 4 a 11 s después). La consulta periódica es el respaldo
+  // por si la señal no llega: cada 60 a 75 s, para no cargar al servidor mientras esperan.
+  var START_POLL_INTERVAL_MS = 60 * 1000;
+  var START_POLL_JITTER_MS = 15 * 1000;
   var START_SIGNAL_JITTER_MS = 3 * 1000;
   var WAITING_MESSAGE = 'Esperando que el docente inicie la partida…';
 
@@ -1097,6 +1101,8 @@
       var roomId = text(launch.roomId);
       var participantId = text(state.participantId);
       var requestGeneration = presenceRequestGeneration;
+      var previousHeartbeatAt = Number(state.lastHeartbeatAt);
+      var signalPresence = Boolean(state.lastError) || !Number.isFinite(previousHeartbeatAt) || Number(now()) - previousHeartbeatAt >= HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS;
       var response = await client.heartbeatLiveRoom(roomId, participantId);
       if (!activePresenceRequest(requestGeneration, roomId, participantId)) return getState();
       if (!response || response.success !== true || !response.data || !response.data.room) {
@@ -1110,7 +1116,7 @@
         destroyGameStateCoordinator(true);
         return emit({status:'ERROR',busy:false,lastError:errorValue('ROOM_PUBLICATION_MISMATCH','La sala dejó de coincidir con la campaña publicada.')});
       }
-      publishRealtimePresence(launch.roomId);
+      if (signalPresence) publishRealtimePresence(launch.roomId);
       return emit({status:'ACTIVE',busy:false,room:response.data.room,lastError:null,lastHeartbeatAt:now()});
     }
 
@@ -1265,6 +1271,7 @@
     expiredMessage: EXPIRED_MESSAGE,
     waitingMessage: WAITING_MESSAGE,
     startPollIntervalMs: START_POLL_INTERVAL_MS,
+    heartbeatPresenceSignalAfterMs: HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS,
     realtimeSignalType: REALTIME_SIGNAL_TYPE,
     gameStateRealtimeSignalType: GAME_STATE_SIGNAL_TYPE,
     defaultRealtimeTransportFactory: defaultRealtimeTransportFactory,
