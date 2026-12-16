@@ -390,6 +390,16 @@ Medición posterior (T1, 5 alumnos + docente, 2026-12-15 noche, PC de casa, v15 
 - Hallazgo: la consola del docente pidió la lista 41 veces en 10 min (`h2`), más de lo esperado con el intervalo de 60 s, por las señales de presencia (tope 1 cada 15 s).
 - Hallazgo: en `h3` un `getLiveRoomStart` devolvió JSON sin el campo `success`; el cliente real lo trata como error y vuelve a consultar, así que el alumno sigue esperando sin quedar trabado.
 
+7. `perf/t1-findings` (`4bd48d1`, `e8f5e6f`), correcciones a partir de T1, solo del lado del navegador (no requieren cambiar Apps Script):
+	- el latido de rutina del alumno ya no publica `presence-change`; solo lo hace al entrar, al reconectarse, después de un latido fallido o si pasaron 4 min (`HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS`). Antes cada latido de cada alumno hacía que la consola pidiera la lista;
+	- la sala de espera consulta cada 60-75 s (antes 30-35 s); el aviso principal sigue siendo la señal del docente;
+	- la lista de grupos (`loadGroups` en `js/crios.js`) se reintenta sola a los 2 y 5 s antes de mostrar Reintentar. Era la causa más probable del alumno que no llegó a ingresar en `h4`;
+	- crear sala desde Studio se reintenta a los 2 y 5 s con el mismo pedido (el servidor devuelve la sala ya creada; no se duplica). Sin otra carga, crear sala midió 12, 14, 19 y 28 s, y en `h5` pasó los 30 s y el docente quedaba con error.
+
+Verificación (`h6`, 2026-12-16, con estos cambios): los 5 alumnos ingresaron, esperaron y entraron entre 4 y 8 s después de confirmarse "Iniciar juego"; 10 de 10 guardados de resultados `ok`; la misión del alumno 1 se registró. Lecturas de lista de la consola: 35 → 18; consultas de la sala de espera: 34 → 12; señales de presencia en Firebase: ~30 → 5. Tiempos: p50 7,5 s, p95 18,4 s (antes 7,8 s y 21,2 s). Regresión Node 40/40.
+
+Pendiente del lado del servidor (requiere `clasp` desde la PC del trabajo): crear sala sigue en 12-28 s sin carga y los ingresos simultáneos todavía chocan con el turno (`SERVER_ERROR` reintentable, se recuperan solos). Cada llamada cuesta 2,5-3 s de base aunque no toque la planilla. Las hojas de salas comparten libro con los resultados; separarlas en otro libro, o pasar la presencia a Firebase, son los próximos pasos con más efecto.
+
 #### Registro de publicaciones (para rastrear y deshacer)
 
 Implementaciones de Apps Script (mismo proyecto, URLs fijas):
@@ -405,6 +415,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | 2026-12-15 | Mejoras 3 y 4; `main` pasa de `9e42410` a `a9938bc` por avance rápido | `a9938bc` | v13 en las dos implementaciones (antes v12 y v4) | `clasp redeploy` a v12 y v4; `git revert 70c35cc..a9938bc` en `main` |
 | 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (instalado el 2026-12-15 por Nicolas desde el editor; corre a diario cerca de las 3:00, hora de Montevideo; para quitarlo: editor → Activadores → borrar el de limpiezaDiariaLiveRoom) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 | 2026-12-15 | Sala de espera (6) | `aa30f74` | v15 en las dos implementaciones | `clasp redeploy` a v14 en las dos; `git revert aa30f74` en `main` (la hoja CRIOS_SALA_INICIOS puede quedar, no molesta) |
+| 2026-12-16 | Correcciones de T1 (7); `main` pasa de `30fda4d` a `e8f5e6f` por avance rápido | `4bd48d1`, `e8f5e6f` | sin cambios (sigue v15) | `git revert e8f5e6f 4bd48d1` en `main` y push; respaldo previo en `Backups\main-before-t1-fixes-20261216.bundle` |
 
 Próximos pasos:
 
