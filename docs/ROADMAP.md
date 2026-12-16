@@ -374,7 +374,21 @@ Trabajo sin identificador de etapa, entregado en ramas que se aplican en orden s
 
 Medición previa (prueba T1, 6 usuarios): cada llamada a Apps Script tardaba entre 10 y 20 s (p50 12,6 s, p95 19,9 s). La hoja `CRIOS_SALA_SOLICITUDES` tenía 985 filas, casi todas de heartbeat. Hallazgo del 2026-12-15: hasta la versión 13 los resultados de alumnos se atendían en una implementación separada (versión 4, código previo a la modularización) que esperaba el mismo turno de proyecto que las salas, con `waitLock` de 10 s fuera de `try`.
 
-Estado: regresión Node 40/40 suites aprobadas. Falta medir el efecto real con una prueba de clase con 2 o 3 dispositivos. T1 queda en pausa y no se corre en la PC del trabajo.
+Estado: regresión Node 40/40 suites aprobadas. Falta medir el efecto real con una prueba de clase con 2 o 3 dispositivos. T1 no se corre en la PC del trabajo.
+
+Medición posterior (T1, 5 alumnos + docente, 2026-12-15 noche, PC de casa, v15 en producción). Arnés `_tools\CRIOS-T1-capacity-launcher-v8.mjs` con los cambios en `_tools\CRIOS-T1-v8-patches.txt` (sala de espera: el docente simulado toca "Iniciar juego"; cada alumno ingresa con el grupo `PRUEBA T1` y se registra la respuesta del guardado de resultados). Registros en `_tools\CRIOS-T1-t1-20261215-h1` a `h4`.
+
+| Corrida | Llamadas | p50 | p95 | Máximo | Fallas de red |
+| --- | --- | --- | --- | --- | --- |
+| Anterior (2026-12-14, `d3`) | 58 | 12,6 s | 19,9 s | 20,6 s | 1 |
+| `h2`, 10 min completos, sin pasar por la sala de espera | 132 | 7,0 s | 11,2 s | 16,5 s | 2 |
+| `h4`, 10 min, con sala de espera | 151 | 7,8 s | 21,2 s | 30,0 s | 6 (3 cortes a los 30 s) |
+
+- Latido: p50 de 15,3 s a 7,5 s; ingreso a la sala: de 14,8 s a 11,6 s; crear sala sigue entre 13 y 27 s.
+- Sala de espera (`h4`): "Iniciar juego" tardó 16 s en confirmarse y los 4 alumnos que esperaban entraron entre 4 y 11 s después. Un alumno simulado nunca llegó a la pantalla de ingreso tras una falla de red al unirse (no diagnosticado; puede ser del arnés).
+- Resultados: 24 de 24 envíos respondieron `ok` (`creada` y luego `actualizada`), ninguno `en_cola`, entre 5 y 11 s. Quedaron filas de prueba en la pestaña `GRUPO - PRUEBA T1` y en `Hoja 1` (nombres `PRUEBA T1 player-N …`); se pueden borrar a mano.
+- Hallazgo: la consola del docente pidió la lista 41 veces en 10 min (`h2`), más de lo esperado con el intervalo de 60 s, por las señales de presencia (tope 1 cada 15 s).
+- Hallazgo: en `h3` un `getLiveRoomStart` devolvió JSON sin el campo `success`; el cliente real lo trata como error y vuelve a consultar, así que el alumno sigue esperando sin quedar trabado.
 
 #### Registro de publicaciones (para rastrear y deshacer)
 
