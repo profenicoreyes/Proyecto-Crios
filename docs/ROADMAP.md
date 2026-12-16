@@ -400,7 +400,18 @@ Verificación (`h6`, 2026-12-16, con estos cambios): los 5 alumnos ingresaron, e
 
 8. `fix/heartbeat-quick-retry` (`46f928f`): si el latido del alumno falla, se reintenta una vez a los 20 s (`HEARTBEAT_RETRY_DELAY_MS`) en lugar de esperar los 2 min del próximo latido. Motivo: en `h7` (2026-12-16, 9:48-9:52 hora de Montevideo) hubo unos 4 minutos en que casi todas las llamadas se cortaban a los 30 s; un alumno encadenó dos latidos fallidos y quedó cerca de figurar desconectado (la presencia dura 5 min). Una medición sin carga justo después dio tiempos normales, así que fue un corte pasajero de la red o de Google. Verificación `h8`: 64 llamadas sin ninguna falla (p50 6,7 s, p95 12,5 s), los 5 alumnos entraron entre 4 y 6 s después de "Iniciar juego" y la misión se registró; la corrida se detuvo a los 2,5 min porque la PC se quedó sin memoria libre. Regresión Node 40/40 (prueba nueva del reintento).
 
-Pendiente del lado del servidor (requiere `clasp` desde la PC del trabajo): crear sala sigue en 12-28 s sin carga y los ingresos simultáneos todavía chocan con el turno (`SERVER_ERROR` reintentable, se recuperan solos). Cada llamada cuesta 2,5-3 s de base aunque no toque la planilla. Las hojas de salas comparten libro con los resultados; separarlas en otro libro, o pasar la presencia a Firebase, son los próximos pasos con más efecto.
+9. `perf/backend-create-join` (`8e14195`, `69730b8`), primer cambio del servidor publicado desde la PC de casa (clasp instalado el 2026-12-16 en `C:UsersLenovocrios-clasp`, con la sesión de Google de Nicolas):
+	- crear sala: sin búsqueda de colisión de UUID; la sala y la presencia del docente se agregan al final sin buscar;
+	- ingresar: una sola lectura de presencias (antes tres) y la sala se escribe en su fila ya conocida;
+	- las respuestas de crear e ingresar también quedan en caché (6 h) para contestar reintentos sin la hoja;
+	- la búsqueda del `requestId` en `CRIOS_SALA_SOLICITUDES` (unos 2 s) se hace antes de pedir el candado; adentro solo se mira la caché;
+	- encabezados de cada hoja comprobados una vez y recordados 6 h en caché.
+
+Medición paso a paso (versiones 17 a 19, solo en una implementación de prueba aparte `AKfycbzUN9Ws…`, marcada "no usar en clases"): cada acceso a la planilla cuesta 0,5-2 s y la plataforma suma 3,5-4,5 s por llamada que no dependen del código. El candado queda tomado ~3 s al crear sala (antes ~6 s) y ~5,5 s al ingresar (antes ~7,7 s). Comparación alternada sin carga: crear sala 12-21 s en v15 contra 10-13 s en v16.
+
+Verificación `h9` (v20, 2026-12-16, 14:19-14:31 hora de Montevideo, 10 min completos): 122 llamadas, p50 7,5 s, p95 18,1 s; los 5 ingresos al primer intento (p50 10,5 s, antes 11,6 s) y ningún `SERVER_ERROR` por turno ocupado; "Iniciar juego" 12,6 s y los 5 alumnos entraron en menos de 7 s; 10 de 10 resultados `ok`; misión registrada. Las 4 fallas fueron cortes de 30 s en los mismos dos segundos (14:30:47-49) y se recuperaron solas. Crear sala midió 16 s en esta corrida: el piso de la plataforma sigue pesando.
+
+Próximos pasos con más efecto: separar las hojas de salas en otro libro (hoy comparten libro con los resultados) o pasar la presencia a Firebase.
 
 #### Registro de publicaciones (para rastrear y deshacer)
 
@@ -409,7 +420,8 @@ Implementaciones de Apps Script (mismo proyecto, URLs fijas):
 - salas y publicaciones: `AKfycbwq4tKzIuPfJJ2tOEAHpEhLsg7tmWvPYQ5fJ8jLgo74lo1BT0Fw_eNgtE53VsMb_e33bA` (`publicationEndpoint` en `js/config.js`);
 - resultados de alumnos: `AKfycbwnoHvlD8xAtDHhcymZxfrt9TlKSx86F-sAECTfj1Y8mAOYDbtnFCLfKPeUVxzr8bwEyA` (`resultsEndpoint`).
 
-Para volver una implementación a una versión anterior, desde la PC del trabajo (clasp en `C:\Users\<usuario>\crios-clasp`, proyecto en `_tools\appsscript-live`): `clasp redeploy <id> -V <versión> -d "rollback"`. Las versiones de Apps Script no se modifican nunca, así que volver atrás es inmediato. Para volver GitHub Pages atrás: `git revert` del commit en `main` y push (nunca reescribir historia). Cada publicación deja un respaldo `.bundle` en `Backups`.
+Para volver una implementación a una versión anterior, desde la PC del trabajo o la de casa (en la de casa, anteponer `C:UsersLenovocrios-clasp
+ode-v24.18.0-win-x64` al PATH; clasp en `C:\Users\<usuario>\crios-clasp`, proyecto en `_tools\appsscript-live`): `clasp redeploy <id> -V <versión> -d "rollback"`. Las versiones de Apps Script no se modifican nunca, así que volver atrás es inmediato. Para volver GitHub Pages atrás: `git revert` del commit en `main` y push (nunca reescribir historia). Cada publicación deja un respaldo `.bundle` en `Backups`.
 
 | Fecha | Cambio | Commit en `main` | Apps Script | Cómo deshacer |
 | --- | --- | --- | --- | --- |
@@ -418,6 +430,7 @@ Para volver una implementación a una versión anterior, desde la PC del trabajo
 | 2026-12-15 | Latido liviano y limpieza con archivo (5) | `1bf6cff` | v14 en las dos implementaciones (antes v13); disparador diario de limpieza (instalado el 2026-12-15 por Nicolas desde el editor; corre a diario cerca de las 3:00, hora de Montevideo; para quitarlo: editor → Activadores → borrar el de limpiezaDiariaLiveRoom) | `clasp redeploy` a v13 en las dos; borrar el disparador `limpiezaDiariaLiveRoom`; `git revert` del commit; copiar de vuelta filas de `CRIOS_ARCHIVO_*` |
 | 2026-12-15 | Sala de espera (6) | `aa30f74` | v15 en las dos implementaciones | `clasp redeploy` a v14 en las dos; `git revert aa30f74` en `main` (la hoja CRIOS_SALA_INICIOS puede quedar, no molesta) |
 | 2026-12-16 | Correcciones de T1 (7); `main` pasa de `30fda4d` a `e8f5e6f` por avance rápido | `4bd48d1`, `e8f5e6f` | sin cambios (sigue v15) | `git revert e8f5e6f 4bd48d1` en `main` y push; respaldo previo en `Backups\main-before-t1-fixes-20261216.bundle` |
+| 2026-12-16 | Servidor: crear e ingresar más livianos (9) | `8e14195`, `69730b8` | v20 en las dos implementaciones (antes v15); v16 a v19 solo en la implementación de prueba | `clasp update-deployment <id> -V 15` en las dos; copiar `Backupsappsscript-live-v15-20261216*.js` a `_toolsappsscript-live`; `git revert 69730b8 8e14195` en `main`; respaldo previo en `Backupsmain-before-backend-v20-20261216.bundle` |
 | 2026-12-16 | Reintento rápido del latido (8) | `46f928f` | sin cambios (sigue v15) | `git revert 46f928f` en `main` y push; respaldo previo en `Backups\main-before-heartbeat-retry-20261216.bundle` |
 
 Próximos pasos:
