@@ -182,6 +182,7 @@ function prepararSolicitudLiveRoomRemota(libro, solicitud) {
   if (solicitud.payload && typeof solicitud.payload.capabilityToken === 'string') {
     hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken);
   }
+  buscarReplayPrevioLiveRoomRemota(libro, solicitud);
   if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE && typeof leerPublicacionVerificadaRemota === 'function') {
     // Las publicaciones son inmutables: verificarlas fuera del candado no cambia el resultado.
     preparado.publicacion = leerPublicacionVerificadaRemota(libro, solicitud.payload.publicationId);
@@ -271,10 +272,39 @@ function validarSolicitudLiveRoomRemota(solicitud) {
   return {ok: true};
 }
 
+// Leer la fila de encabezados costaba cerca de 1 s por hoja y por llamada (medido en la v17
+// de prueba). Una vez comprobados se recuerdan 6 h en la caché del script; si alguien cambia
+// los encabezados a mano, la comprobación vuelve a hacerse cuando vence.
+const CRIOS_LIVE_ROOM_HEADER_CACHE_PREFIX = 'CRIOS_LR_HDR_V1_';
+const CRIOS_LIVE_ROOM_HEADER_CACHE_SECONDS = 6 * 60 * 60;
+const CRIOS_LIVE_ROOM_HEADER_MEMO = {};
+
+function claveEncabezadosLiveRoomRemota(hoja, encabezados) {
+  return CRIOS_LIVE_ROOM_HEADER_CACHE_PREFIX + hoja.getSheetId() + '_' + encabezados.join('|').length + '_' + encabezados[0];
+}
+
 function encabezadosValidosLiveRoomRemota(hoja, encabezados) {
   if (!hoja || hoja.getLastRow() < 1) return false;
+  let clave = null;
+  let cache = null;
+  try {
+    clave = claveEncabezadosLiveRoomRemota(hoja, encabezados);
+    if (CRIOS_LIVE_ROOM_HEADER_MEMO[clave] === true) return true;
+    cache = cacheReplayLiveRoomRemota();
+    if (cache && cache.get(clave) === '1') {
+      CRIOS_LIVE_ROOM_HEADER_MEMO[clave] = true;
+      return true;
+    }
+  } catch (errorCache) {
+    clave = null;
+  }
   const actuales = hoja.getRange(1, 1, 1, encabezados.length).getDisplayValues()[0];
-  return encabezados.every((encabezado, indice) => actuales[indice] === encabezado);
+  const validos = encabezados.every((encabezado, indice) => actuales[indice] === encabezado);
+  if (validos && clave) {
+    CRIOS_LIVE_ROOM_HEADER_MEMO[clave] = true;
+    try { if (cache) cache.put(clave, '1', CRIOS_LIVE_ROOM_HEADER_CACHE_SECONDS); } catch (errorGuardar) {}
+  }
+  return validos;
 }
 
 function obtenerHojaLecturaLiveRoomRemota(libro, nombre, encabezados) {
@@ -523,10 +553,29 @@ function esLatidoLiveRoomRemota(solicitud) {
   return solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT;
 }
 
+// Búsqueda en la hoja de solicitudes hecha antes de pedir el candado (unos 2 s). Dentro del
+// candado solo se vuelve a mirar la caché, que cubre el caso de dos pedidos iguales simultáneos:
+// el primero guarda su respuesta en caché antes de soltar el candado.
+let CRIOS_LIVE_ROOM_PRE_REPLAY = null;
+
+function buscarReplayPrevioLiveRoomRemota(libro, solicitud) {
+  CRIOS_LIVE_ROOM_PRE_REPLAY = null;
+  if (esLatidoLiveRoomRemota(solicitud) || typeof solicitud.requestId !== 'string') return;
+  CRIOS_LIVE_ROOM_PRE_REPLAY = {
+    requestId: solicitud.requestId,
+    previa: leerSolicitudCacheadaLiveRoomRemota(solicitud.requestId) || leerSolicitudProcesadaLiveRoomRemota(libro, solicitud.requestId)
+  };
+}
+
 function replayLiveRoomRemota(libro, solicitud, requestHash) {
   // Los latidos solo se buscan en caché: no se guardan en la hoja de solicitudes.
+  const previo = CRIOS_LIVE_ROOM_PRE_REPLAY && CRIOS_LIVE_ROOM_PRE_REPLAY.requestId === solicitud.requestId
+    ? CRIOS_LIVE_ROOM_PRE_REPLAY
+    : null;
+  CRIOS_LIVE_ROOM_PRE_REPLAY = null;
   const previa = leerSolicitudCacheadaLiveRoomRemota(solicitud.requestId) ||
-    (esLatidoLiveRoomRemota(solicitud) ? null : leerSolicitudProcesadaLiveRoomRemota(libro, solicitud.requestId));
+    (previo ? previo.previa : null) ||
+    (esLatidoLiveRoomRemota(solicitud) || previo ? null : leerSolicitudProcesadaLiveRoomRemota(libro, solicitud.requestId));
   if (!previa) return null;
   if (previa.operation !== solicitud.operation || previa.requestHash !== requestHash) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.REQUEST_CONFLICT, 'requestId was already used for a different LiveRoom request.', false);

@@ -190,6 +190,12 @@ const presenceRowsAfterJoin = presenceSheet.getLastRow();
 res = call(joinReq);
 check(res.success && res.data.presence.participantId === 'player-1', 'join request replay idempotent');
 equal(presenceSheet.getLastRow(), presenceRowsAfterJoin, 'join replay adds no presence');
+replayCache.clear();
+res = call(joinReq);
+check(res.success && res.data.presence.participantId === 'player-1', 'join replay without cache comes from the request sheet');
+equal(presenceSheet.getLastRow(), presenceRowsAfterJoin, 'join replay without cache adds no presence');
+res = call(request('joinLiveRoom', 'req-join-1', { roomId, participantId: 'player-9', capabilityToken: token('player') }));
+check(!res.success && res.error.code === 'REQUEST_CONFLICT', 'reused join requestId with other payload conflicts without cache');
 
 const duplicateParticipant = request('joinLiveRoom', 'req-join-dup', { roomId, participantId: 'player-1', capabilityToken: token('new-secret') });
 res = call(duplicateParticipant);
