@@ -59,7 +59,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
 
 check(Boolean(api), 'API exported');
-eq(api.version, '1.7.0', 'version');
+eq(api.version, '1.7.1', 'version');
 eq(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 eq(api.contextKey, 'crios-live-room-player-context-v1', 'context key');
 eq(api.expiredMessage, 'Esta sesión finalizó por inactividad.', 'expired message');
@@ -398,6 +398,28 @@ function createDeferred() {
     state=await controller.heartbeat();
     eq(state.status,'ACTIVE','realtime publish failure does not break heartbeat');
     eq(state.lastError,null,'realtime failure remains outside authoritative player state');
+    controller.destroy();
+  }
+
+  {
+    const timer=makeTimer();
+    const timeouts=[];
+    let failHeartbeat=true; let heartbeats=0;
+    const client={available:()=>true,async getLiveRoom(){return successRoom({room:room()})},async joinLiveRoom(id,p){return successRoom({room:room(),presence:presence(p)})},async heartbeatLiveRoom(){heartbeats+=1;return failHeartbeat?{success:false,data:null,error:{code:'LIVE_ROOM_TRANSPORT_FAILED',message:'timeout',retryable:true},requestId:'r'}:successRoom({room:room()});}};
+    const controller=api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> 'player-hb-retry',setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,setTimeoutImpl:(fn,ms)=>{timeouts.push({fn,ms,cleared:false});return timeouts.length;},clearTimeoutImpl:(id)=>{if(timeouts[id-1])timeouts[id-1].cleared=true;},now:()=>8000,realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-hb'});
+    await controller.start(launch);
+    let state=await controller.heartbeat();
+    eq(state.status,'ACTIVE','failed heartbeat keeps player active');
+    const retries=timeouts.filter(t=>t.ms===api.heartbeatRetryDelayMs);
+    eq(retries.length,1,'failed heartbeat schedules one quick retry');
+    eq(api.heartbeatRetryDelayMs,20000,'quick heartbeat retry after 20 s');
+    await controller.heartbeat();
+    eq(timeouts.filter(t=>t.ms===api.heartbeatRetryDelayMs).length,1,'pending quick retry is not duplicated');
+    failHeartbeat=false;
+    const before=heartbeats;
+    await retries[0].fn();
+    eq(heartbeats,before+1,'quick retry sends a heartbeat');
+    eq(controller.getState().lastError,null,'quick retry success clears the error');
     controller.destroy();
   }
 

@@ -2,11 +2,12 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.7.0';
+  var VERSION = '1.7.1';
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
   // Un latido de rutina no cambia quién está en la sala: solo se avisa a la consola si el
   // latido anterior falló o si pasó tanto tiempo que el alumno ya pudo figurar como desconectado.
   var HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS = 4 * 60 * 1000;
+  var HEARTBEAT_RETRY_DELAY_MS = 20 * 1000;
   var FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
   var CONTEXT_KEY = 'crios-live-room-player-context-v1';
   var EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
@@ -348,7 +349,23 @@
         text(state.launch.roomId) === roomId && text(state.participantId) === participantId;
     }
 
+    // Si un latido falla, se vuelve a intentar a los 20 s en lugar de esperar 2 min: con dos
+    // fallas seguidas el alumno quedaba cerca de figurar desconectado (la presencia dura 5 min).
+    var heartbeatRetryTimer = null;
+    function clearHeartbeatRetry() {
+      if (heartbeatRetryTimer !== null) {
+        try { clearTimeoutImpl(heartbeatRetryTimer); } catch (ignoreRetryClear) {}
+        heartbeatRetryTimer = null;
+      }
+    }
+    function scheduleHeartbeatRetry() {
+      if (destroyed || heartbeatRetryTimer !== null) return;
+      try { heartbeatRetryTimer = setTimeoutImpl(function(){ heartbeatRetryTimer = null; return heartbeat(); }, HEARTBEAT_RETRY_DELAY_MS); }
+      catch (ignoreRetrySchedule) { heartbeatRetryTimer = null; }
+    }
+
     function stopHeartbeat() {
+      clearHeartbeatRetry();
       if (timer !== null) {
         try { clearIntervalImpl(timer); } catch (ignore) {}
         timer = null;
@@ -723,7 +740,9 @@
         if (error.code === 'ROOM_EXPIRED' || error.code === 'ROOM_UNAVAILABLE' || error.code === 'PARTICIPANT_UNAVAILABLE' || error.code === 'CAPABILITY_INVALID' || error.code === 'CAPABILITY_STORAGE_UNAVAILABLE') {
           return terminalError(error, 'LIVE_ROOM_HEARTBEAT_FAILED', 'No se pudo actualizar la presencia del jugador.');
         }
-        return emit({status:'ACTIVE',busy:false,lastError:errorValue(error.code || 'LIVE_ROOM_HEARTBEAT_FAILED',error.message || 'La conexión está temporalmente inestable.'),lastHeartbeatAt:state.lastHeartbeatAt});
+        var failedState = emit({status:'ACTIVE',busy:false,lastError:errorValue(error.code || 'LIVE_ROOM_HEARTBEAT_FAILED',error.message || 'La conexión está temporalmente inestable.'),lastHeartbeatAt:state.lastHeartbeatAt});
+        scheduleHeartbeatRetry();
+        return failedState;
       }
       if (!sameRoom(response.data.room, launch)) {
         destroyGameStateCoordinator(true);
@@ -885,6 +904,7 @@
     waitingMessage: WAITING_MESSAGE,
     startPollIntervalMs: START_POLL_INTERVAL_MS,
     heartbeatPresenceSignalAfterMs: HEARTBEAT_PRESENCE_SIGNAL_AFTER_MS,
+    heartbeatRetryDelayMs: HEARTBEAT_RETRY_DELAY_MS,
     realtimeSignalType: REALTIME_SIGNAL_TYPE,
     gameStateRealtimeSignalType: GAME_STATE_SIGNAL_TYPE,
     defaultRealtimeTransportFactory: defaultRealtimeTransportFactory,
