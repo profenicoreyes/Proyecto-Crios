@@ -373,6 +373,41 @@ function contarPresenciasLiveRoomRemota(libro, roomId) {
   return filas.reduce((total, fila) => total + (fila[0] === roomId ? 1 : 0), 0);
 }
 
+// Fila nueva al final, sin buscar: solo para registros que se sabe que no existen
+// (sala recién creada, o participante cuya ausencia ya se comprobó con el candado tomado).
+function agregarFilaLiveRoomRemota(libro, nombre, encabezados, valores) {
+  const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, nombre, encabezados);
+  hoja.getRange(hoja.getLastRow() + 1, 1, 1, encabezados.length).setValues([valores.map(textoCeldaLiveRoomRemota)]);
+}
+
+function agregarLiveRoomRemota(libro, room) {
+  agregarFilaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.ROOMS, CRIOS_LIVE_ROOM_HEADERS.ROOMS, [
+    room.roomId, room.campaignId, room.publicationId, room.createdAt, room.lastActivityAt, room.expiresAt, room.status
+  ]);
+}
+
+function agregarPresenciaLiveRoomRemota(libro, presence, capabilityHash) {
+  agregarFilaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES, [
+    presence.roomId, presence.participantId, presence.role, presence.joinedAt, presence.lastSeenAt, capabilityHash
+  ]);
+}
+
+// Una sola lectura de la hoja de presencias para el ingreso: cuenta los de la sala y
+// detecta si el participante ya estaba (antes eran tres lecturas).
+function resumenPresenciasLiveRoomRemota(libro, roomId, participantId) {
+  const hoja = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
+  if (!hoja || hoja.getLastRow() < 2) return {count: 0, exists: false};
+  const filas = hoja.getRange(2, 1, hoja.getLastRow() - 1, 2).getDisplayValues();
+  let count = 0;
+  let exists = false;
+  for (let indice = 0; indice < filas.length; indice += 1) {
+    if (filas[indice][0] !== roomId) continue;
+    count += 1;
+    if (filas[indice][1] === participantId) exists = true;
+  }
+  return {count: count, exists: exists};
+}
+
 function escribirPresenciaLiveRoomRemota(libro, presence, capabilityHash) {
   const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
   const existente = leerPresenciaLiveRoomRemota(libro, presence.roomId, presence.participantId);
@@ -439,10 +474,8 @@ function leerSolicitudProcesadaLiveRoomRemota(libro, requestId) {
 }
 
 function guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data) {
-  if (esLatidoLiveRoomRemota(solicitud)) {
-    guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data);
-    return;
-  }
+  guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data);
+  if (esLatidoLiveRoomRemota(solicitud)) return;
   const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
   hoja.getRange(hoja.getLastRow() + 1, 1, 1, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length).setValues([[
     textoCeldaLiveRoomRemota(solicitud.requestId),
@@ -560,13 +593,13 @@ function procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PUBLICATION_UNAVAILABLE, 'Publication is unavailable for LiveRoom creation.', false);
   }
 
-  let roomId = Utilities.getUuid();
-  while (leerLiveRoomRemota(libro, roomId)) roomId = Utilities.getUuid();
+  // UUID v4: una colisión es prácticamente imposible, así que no se busca en la hoja.
+  const roomId = Utilities.getUuid();
   const nowIso = ahoraIsoLiveRoomRemota();
   const room = crearRoomSnapshotLiveRoomRemota(roomId, solicitud.payload.campaignId, solicitud.payload.publicationId, nowIso);
   const presence = crearPresenciaSnapshotLiveRoomRemota(roomId, solicitud.payload.participantId, 'host', nowIso);
-  escribirLiveRoomRemota(libro, room);
-  escribirPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
+  agregarLiveRoomRemota(libro, room);
+  agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
   const data = {room: room, presence: presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
@@ -580,17 +613,18 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
   if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
   if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
-  if (contarPresenciasLiveRoomRemota(libro, estado.room.roomId) >= CRIOS_LIVE_ROOM_MAX_PARTICIPANTS) {
+  const presencias = resumenPresenciasLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId);
+  if (presencias.count >= CRIOS_LIVE_ROOM_MAX_PARTICIPANTS) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_FULL, 'LiveRoom reached its participant limit.', false);
   }
-  if (leerPresenciaLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId)) {
+  if (presencias.exists) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.PARTICIPANT_CONFLICT, 'participantId is already registered in this LiveRoom.', false);
   }
 
   const presence = crearPresenciaSnapshotLiveRoomRemota(estado.room.roomId, solicitud.payload.participantId, 'player', nowIso);
   tocarRoomLiveRoomRemota(estado.room, nowIso);
-  escribirPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
-  escribirLiveRoomRemota(libro, estado.room);
+  agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
+  escribirLiveRoomRemota(libro, estado.room, estado.row);
   const data = {room: estado.room, presence: presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
