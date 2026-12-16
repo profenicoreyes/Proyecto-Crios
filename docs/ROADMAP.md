@@ -411,7 +411,7 @@ Medición paso a paso (versiones 17 a 19, solo en una implementación de prueba 
 
 Verificación `h9` (v20, 2026-12-16, 14:19-14:31 hora de Montevideo, 10 min completos): 122 llamadas, p50 7,5 s, p95 18,1 s; los 5 ingresos al primer intento (p50 10,5 s, antes 11,6 s) y ningún `SERVER_ERROR` por turno ocupado; "Iniciar juego" 12,6 s y los 5 alumnos entraron en menos de 7 s; 10 de 10 resultados `ok`; misión registrada. Las 4 fallas fueron cortes de 30 s en los mismos dos segundos (14:30:47-49) y se recuperaron solas. Crear sala midió 16 s en esta corrida: el piso de la plataforma sigue pesando.
 
-Próximos pasos con más efecto: separar las hojas de salas en otro libro (hoy comparten libro con los resultados) o pasar la presencia a Firebase.
+Libro aparte para las salas, descartado (medido el 2026-12-16 con la v21 solo en la implementación de prueba): el libro es chico (24 hojas, la más grande con 985 filas) y cada acceso a cualquier hoja tarda ~150 ms, sea grande o chica. Separar las hojas no bajaría los tiempos. Lo que queda es el costo fijo de Apps Script por llamada. La única mejora grande posible sería mover latidos y presencia a Firebase para hacer menos llamadas, y eso es un rediseño.
 
 #### Registro de publicaciones (para rastrear y deshacer)
 
