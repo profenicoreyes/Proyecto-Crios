@@ -71,6 +71,7 @@ class MockSheet {
   }
   getRange(row, col, numRows = 1, numCols = 1) { return new MockRange(this, row, col, numRows, numCols); }
   setFrozenRows(n) { this.frozen = n; }
+  appendRow(values) { appendRowCalls += 1; const r = this.getLastRow(); values.forEach((v, c) => this.setCell(r, c, v)); }
 }
 
 class MockBook {
@@ -82,6 +83,7 @@ class MockBook {
 const repo = path.resolve(process.argv[2] || path.join(__dirname, '..'));
 const book = new MockBook();
 let lockHeld = 0;
+let appendRowCalls = 0;
 let lockWaits = 0;
 let lockReleases = 0;
 let uuid = 0;
@@ -371,8 +373,10 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   equal(lockFreeGet && lockFreeGet.error && lockFreeGet.error.code, 'ROOM_UNAVAILABLE', 'getLiveRoom answers while the lock is unavailable');
   const lockFreeRoster = call(request('getLiveRoomRoster', 'req-busy-roster', { roomId: 'room-busy', participantId: 'host-busy', capabilityToken: token('busy-host') }));
   equal(lockFreeRoster && lockFreeRoster.error && lockFreeRoster.error.code, 'ROOM_UNAVAILABLE', 'roster answers while the lock is unavailable');
+  // Joining never waits for the lock either (T2 burst of 25 students).
+  const lockFreeJoin = call(request('joinLiveRoom', 'req-busy-join', { roomId: 'room-busy', participantId: 'player-busy', capabilityToken: token('busy') }));
+  equal(lockFreeJoin && lockFreeJoin.error && lockFreeJoin.error.code, 'ROOM_UNAVAILABLE', 'joinLiveRoom answers while the lock is unavailable');
   for (const [operation, payload] of [
-    ['joinLiveRoom', { roomId: 'room-busy', participantId: 'player-busy', capabilityToken: token('busy') }],
     ['createLiveRoom', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'host-busy', capabilityToken: token('busy-host') }]
   ]) {
     let busy = null;
@@ -410,6 +414,22 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   equal(busyReleases, 0, 'lockless heartbeat releases no lock');
   equal(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player').presence.lastSeenAt, now, 'lockless heartbeat records presence');
   equal(JSON.stringify(leerLiveRoomRemota(book, hbRoom).room), roomBefore, 'lockless heartbeat does not write the room');
+  // Join with the lock unavailable: appended with appendRow, room untouched within a minute.
+  global.LockService = { getScriptLock: () => ({ tryLock() { return false; }, waitLock() { throw new Error('join must not wait for the lock'); }, releaseLock() { busyReleases += 1; } }) };
+  const appendsBefore = appendRowCalls;
+  const lj = call(request('joinLiveRoom', 'req-hb-busy-join-2', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
+  check(lj.success, 'join succeeds without the lock');
+  check(appendRowCalls - appendsBefore >= 2, 'join appends presence and request rows with appendRow');
+  check(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2') !== null, 'lockless join stores the presence');
+  const dup = call(request('joinLiveRoom', 'req-hb-busy-join-3', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
+  equal(dup.error && dup.error.code, 'PARTICIPANT_CONFLICT', 'lockless join still rejects a registered participant');
+  global.LockService = originalLockService;
+  // A duplicate row (two simultaneous retries) shows the participant only once in the roster.
+  const presSheet = book.getSheetByName('CRIOS_SALA_PRESENCIAS');
+  const original = leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2');
+  presSheet.appendRow([hbRoom, 'hb-busy-player-2', 'player', original.presence.joinedAt, original.presence.lastSeenAt, original.capabilityHash]);
+  const ids = listarPresenciasLiveRoomRemota(book, hbRoom, now).map(p => p.participantId).filter(id => id === 'hb-busy-player-2');
+  equal(ids.length, 1, 'roster lists a duplicated participant once');
   const bad = call(request('heartbeatLiveRoom', 'req-hb-busy-bad', { roomId: hbRoom, participantId: 'hb-busy-player', capabilityToken: token('wrong-busy') }));
   equal(bad.error && bad.error.code, 'CAPABILITY_INVALID', 'lockless heartbeat still checks the capability');
 }

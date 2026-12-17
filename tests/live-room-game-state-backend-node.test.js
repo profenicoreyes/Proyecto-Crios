@@ -65,6 +65,7 @@ class MockSheet{
   }
   getRange(row,column,numRows=1,numCols=1){return new MockRange(this,row,column,numRows,numCols)}
   setFrozenRows(value){this.frozen=value}
+  appendRow(values){const row=this.getLastRow();values.forEach((value,column)=>this.setCell(row,column,value))}
 }
 
 class MockBook{

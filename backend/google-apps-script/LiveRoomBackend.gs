@@ -409,9 +409,11 @@ function contarPresenciasLiveRoomRemota(libro, roomId) {
 
 // Fila nueva al final, sin buscar: solo para registros que se sabe que no existen
 // (sala recién creada, o participante cuya ausencia ya se comprobó con el candado tomado).
+// appendRow agrega la fila de forma atómica aunque haya otras ejecuciones escribiendo a la
+// vez; por eso el ingreso a la sala puede hacerse sin el candado global.
 function agregarFilaLiveRoomRemota(libro, nombre, encabezados, valores) {
   const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, nombre, encabezados);
-  hoja.getRange(hoja.getLastRow() + 1, 1, 1, encabezados.length).setValues([valores.map(textoCeldaLiveRoomRemota)]);
+  hoja.appendRow(valores.map(textoCeldaLiveRoomRemota));
 }
 
 function agregarLiveRoomRemota(libro, room) {
@@ -467,8 +469,13 @@ function listarPresenciasLiveRoomRemota(libro, roomId, nowIso) {
   if (!hoja || hoja.getLastRow() < 2) return [];
   const filas = hoja.getRange(2, 1, hoja.getLastRow() - 1, CRIOS_LIVE_ROOM_HEADERS.PRESENCES.length).getDisplayValues();
   const nowMs = Date.parse(nowIso);
+  const vistos = {};
   return filas
-    .filter(fila => fila[0] === roomId)
+    .filter(fila => {
+      if (fila[0] !== roomId || vistos[fila[1]] === true) return false;
+      vistos[fila[1]] = true;
+      return true;
+    })
     .map(fila => {
       const lastSeenMs = Date.parse(fila[4]);
       return {
@@ -510,14 +517,9 @@ function leerSolicitudProcesadaLiveRoomRemota(libro, requestId) {
 function guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data) {
   guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data);
   if (esLatidoLiveRoomRemota(solicitud)) return;
-  const hoja = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
-  hoja.getRange(hoja.getLastRow() + 1, 1, 1, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length).setValues([[
-    textoCeldaLiveRoomRemota(solicitud.requestId),
-    textoCeldaLiveRoomRemota(solicitud.operation),
-    textoCeldaLiveRoomRemota(requestHash),
-    textoCeldaLiveRoomRemota(JSON.stringify(data)),
-    textoCeldaLiveRoomRemota(ahoraIsoLiveRoomRemota())
-  ]]);
+  agregarFilaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS, [
+    solicitud.requestId, solicitud.operation, requestHash, JSON.stringify(data), ahoraIsoLiveRoomRemota()
+  ]);
 }
 
 function cacheReplayLiveRoomRemota() {
@@ -658,12 +660,17 @@ function procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado) {
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
 }
 
+// El ingreso se atiende sin el candado global (T2, 2026-12-17: con 25 alumnos entrando en
+// 30 s, 12 no pudieron ingresar porque cada ingreso esperaba ~5 s de turno). La presencia
+// se agrega con appendRow; sin candado no se marca la sala como vencida y solo se toca si
+// pasó más de un minuto desde su última actividad. Un reintento simultáneo del mismo alumno
+// podría dejar dos filas suyas: la lista de participantes las une.
 function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
 
   const nowIso = ahoraIsoLiveRoomRemota();
-  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso, true);
   if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
   if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
   const presencias = resumenPresenciasLiveRoomRemota(libro, estado.room.roomId, solicitud.payload.participantId);
@@ -675,9 +682,12 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   }
 
   const presence = crearPresenciaSnapshotLiveRoomRemota(estado.room.roomId, solicitud.payload.participantId, 'player', nowIso);
-  tocarRoomLiveRoomRemota(estado.room, nowIso);
   agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
-  escribirLiveRoomRemota(libro, estado.room, estado.row);
+  const ultimaActividadMs = Date.parse(estado.room.lastActivityAt);
+  if (!Number.isFinite(ultimaActividadMs) || Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS) {
+    tocarRoomLiveRoomRemota(estado.room, nowIso);
+    escribirLiveRoomRemota(libro, estado.room, estado.row);
+  }
   const data = {room: estado.room, presence: presence};
   guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
@@ -963,6 +973,7 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
   let bloqueoTomado = false;
   try {
     const requestHash = preparado.requestHash;
+    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) {
       bloqueoTomado = typeof bloqueo.tryLock === 'function' && bloqueo.tryLock(CRIOS_LIVE_ROOM_HEARTBEAT_LOCK_WAIT_MS) === true;
       return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash, !bloqueoTomado);
@@ -972,7 +983,6 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado);
-    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.START) return procesarIniciarLiveRoomRemota(libro, solicitud, requestHash);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.UNSUPPORTED_OPERATION, 'LiveRoom operation is unsupported.', false);
   } catch (error) {
