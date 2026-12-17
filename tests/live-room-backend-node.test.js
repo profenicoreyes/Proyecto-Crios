@@ -389,6 +389,30 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   global.LockService = originalLockService;
   equal(CRIOS_LIVE_ROOM_LOCK_WAIT_MS, 10000, 'lock wait stays at ten seconds');
 }
+// Heartbeat under contention: it waits briefly for the lock and, without it, still records
+// the participant's own lastSeenAt but never writes the room row.
+{
+  now = '2026-08-13T20:30:00.000Z';
+  const hbCreate = request('createLiveRoom', 'req-hb-busy-create', { campaignId: 'campaign-1', publicationId: 'pub-1', participantId: 'hb-busy-host', capabilityToken: token('hb-busy-host') });
+  const hbRoom = call(hbCreate).data.room.roomId;
+  check(call(request('joinLiveRoom', 'req-hb-busy-join', { roomId: hbRoom, participantId: 'hb-busy-player', capabilityToken: token('hb-busy-player') })).success, 'busy heartbeat player joined');
+  const roomBefore = JSON.stringify(leerLiveRoomRemota(book, hbRoom).room);
+  const originalLockService = global.LockService;
+  let tryWaits = [];
+  let busyReleases = 0;
+  global.LockService = { getScriptLock: () => ({ tryLock(ms) { tryWaits.push(ms); return false; }, waitLock() { throw new Error('heartbeat must not wait the full lock time'); }, releaseLock() { busyReleases += 1; } }) };
+  now = '2026-08-13T20:32:00.000Z';
+  const hb = call(request('heartbeatLiveRoom', 'req-hb-busy-1', { roomId: hbRoom, participantId: 'hb-busy-player', capabilityToken: token('hb-busy-player') }));
+  global.LockService = originalLockService;
+  check(hb.success, 'heartbeat succeeds without the lock');
+  equal(tryWaits.join(','), String(CRIOS_LIVE_ROOM_HEARTBEAT_LOCK_WAIT_MS), 'heartbeat waits only briefly for the lock');
+  equal(CRIOS_LIVE_ROOM_HEARTBEAT_LOCK_WAIT_MS, 1500, 'heartbeat lock wait is 1.5 s');
+  equal(busyReleases, 0, 'lockless heartbeat releases no lock');
+  equal(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player').presence.lastSeenAt, now, 'lockless heartbeat records presence');
+  equal(JSON.stringify(leerLiveRoomRemota(book, hbRoom).room), roomBefore, 'lockless heartbeat does not write the room');
+  const bad = call(request('heartbeatLiveRoom', 'req-hb-busy-bad', { roomId: hbRoom, participantId: 'hb-busy-player', capabilityToken: token('wrong-busy') }));
+  equal(bad.error && bad.error.code, 'CAPABILITY_INVALID', 'lockless heartbeat still checks the capability');
+}
 // Pure and read-only work happens before the script lock, so the critical section stays short.
 {
   const originalReader = global.leerPublicacionVerificadaRemota;

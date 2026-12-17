@@ -6,6 +6,10 @@ const CRIOS_LIVE_ROOM_CAPABILITY_MIN_LENGTH = 32;
 const CRIOS_LIVE_ROOM_CAPABILITY_MAX_LENGTH = 256;
 const CRIOS_LIVE_ROOM_EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
 const CRIOS_LIVE_ROOM_LOCK_WAIT_MS = 10000;
+// El latido espera el turno poco tiempo: si no lo consigue, igual marca la presencia del
+// alumno (solo escribe la hora en su propia fila) sin tocar la sala. Con 25 alumnos
+// mandando el latido a la vez, antes la mitad fallaba con "ocupado" (T2, 2026-12-17).
+const CRIOS_LIVE_ROOM_HEARTBEAT_LOCK_WAIT_MS = 1500;
 const CRIOS_LIVE_ROOM_BUSY_MESSAGE = 'LiveRoom is busy. Retry shortly.';
 // Latido liviano: la sala solo se reescribe si su última actividad guardada tiene más de
 // un minuto. Con un latido cada 2 minutos por participante, la sala sigue renovándose
@@ -679,12 +683,13 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
 }
 
-function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
+function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash, sinCandado) {
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
 
   const nowIso = ahoraIsoLiveRoomRemota();
-  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso);
+  // Sin candado no se escribe la sala (ni su vencimiento): lo hará el próximo latido con turno.
+  const estado = expirarSiCorrespondeLiveRoomRemota(libro, leerLiveRoomRemota(libro, solicitud.payload.roomId), nowIso, sinCandado === true);
   if (estado.unavailable) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_UNAVAILABLE, 'LiveRoom is unavailable.', false);
   if (estado.expired) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.ROOM_EXPIRED, CRIOS_LIVE_ROOM_EXPIRED_MESSAGE, false);
 
@@ -698,8 +703,8 @@ function procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash) {
   almacenada.presence.lastSeenAt = nowIso;
   escribirUltimaPresenciaLiveRoomRemota(libro, almacenada.row, nowIso);
   const ultimaActividadMs = Date.parse(estado.room.lastActivityAt);
-  if (!Number.isFinite(ultimaActividadMs) ||
-      Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS) {
+  if (sinCandado !== true && (!Number.isFinite(ultimaActividadMs) ||
+      Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS)) {
     tocarRoomLiveRoomRemota(estado.room, nowIso);
     escribirLiveRoomRemota(libro, estado.room, estado.row);
   }
@@ -957,14 +962,17 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
   const bloqueo = LockService.getScriptLock();
   let bloqueoTomado = false;
   try {
+    const requestHash = preparado.requestHash;
+    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) {
+      bloqueoTomado = typeof bloqueo.tryLock === 'function' && bloqueo.tryLock(CRIOS_LIVE_ROOM_HEARTBEAT_LOCK_WAIT_MS) === true;
+      return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash, !bloqueoTomado);
+    }
     // waitLock lanza si no obtiene el candado: dentro del try se responde JSON reintentable
     // en lugar de dejar que Apps Script devuelva una página HTML de error sin CORS.
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
-    const requestHash = preparado.requestHash;
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.CREATE) return procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.JOIN) return procesarJoinLiveRoomRemota(libro, solicitud, requestHash);
-    if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.HEARTBEAT) return procesarHeartbeatLiveRoomRemota(libro, solicitud, requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_OPERATIONS.START) return procesarIniciarLiveRoomRemota(libro, solicitud, requestHash);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.UNSUPPORTED_OPERATION, 'LiveRoom operation is unsupported.', false);
   } catch (error) {
