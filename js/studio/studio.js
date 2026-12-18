@@ -485,6 +485,8 @@
     );
 
     window.CRIOS_STUDIO_RENDERER.render(renderConfig);
+    // Panels outside the renderer (editor de la base) follow the draft through this event.
+    try { document.dispatchEvent(new CustomEvent('crios-studio-rendered')); } catch (ignoreRenderedEvent) {}
   }
 
   function getCampaignLabel(missionId, missions, campaigns, taxonomy){
