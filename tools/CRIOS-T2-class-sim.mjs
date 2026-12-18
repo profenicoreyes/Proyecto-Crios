@@ -112,7 +112,8 @@ async function player(n) {
   await sleep(Math.random() * JOIN_WINDOW_S * 1000);
   const me = {roomId, participantId: `player-${RUN}-${n}`, capabilityToken: token()};
   const session = {id: `${RUN}-${role}`, inicio: new Date().toISOString(), inicioMs: Date.now()};
-  const joined = await call(role, 'joinLiveRoom', me, {retries: [2000, 5000]});
+  // Como el cliente real (v1.8.0): 6 reintentos con hasta +50 % al azar.
+  const joined = await call(role, 'joinLiveRoom', me, {retries: [1000, 2000, 4000, 8000, 12000, 16000].map(d => d + Math.floor(d * 0.5 * Math.random()))});
   if (!joined) { event(`${role} JOIN FAILED`); return; }
   event(`${role} joined`);
   // Como el cliente real: el latido cada 2 min arranca al ingresar, no al empezar el juego.
