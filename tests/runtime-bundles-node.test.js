@@ -24,6 +24,7 @@ const PINNED_ORDER = [
   'js/live-room/remote/live-room-game-state-contract.js',
   'js/live-room/remote/live-room-client.js',
   'js/live-room/remote/live-room-game-state-client.js',
+  'js/live-room/remote/live-room-groups-client.js',
   'js/live-room/remote/live-room-browser-bootstrap.js',
   'js/live-room/realtime/live-room-realtime-transport.js',
   'js/live-room/realtime/firebase-live-room-realtime-provider.js',
@@ -75,6 +76,8 @@ const PINNED_ORDER = [
   'js/crios.js',
   'js/runtime/live-room/runtime-live-room-game-state-coordinator.js',
   'js/runtime/live-room/runtime-live-room-player.js',
+  'js/base/base-module-catalog.js',
+  'js/runtime/live-room/runtime-live-room-identity.js',
 ];
 
 const flattened = [];

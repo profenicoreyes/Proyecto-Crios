@@ -938,6 +938,13 @@ function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
       resumen.gameStates = filtrarFilasHojaLiveRoomRemota(hojaEstado, CRIOS_LIVE_ROOM_GAME_STATE_HEADERS.length,
         fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_GAME_STATE_HEADERS));
     }
+    if (typeof CRIOS_LIVE_ROOM_GROUPS_SHEETS !== 'undefined') {
+      ['NAMES', 'GROUPS', 'CLASS'].forEach(clave => {
+        const hojaGrupos = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GROUPS_SHEETS[clave], CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave]);
+        filtrarFilasHojaLiveRoomRemota(hojaGrupos, CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave].length,
+          fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave]));
+      });
+    }
   }
   const hojaSolicitudes = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.REQUESTS, CRIOS_LIVE_ROOM_HEADERS.REQUESTS);
   resumen.requests = filtrarFilasHojaLiveRoomRemota(hojaSolicitudes, CRIOS_LIVE_ROOM_HEADERS.REQUESTS.length, fila => {
@@ -971,6 +978,9 @@ function instalarLimpiezaDiariaLiveRoom() {
 function procesarSolicitudLiveRoomRemota(solicitud) {
   if (typeof esOperacionEstadoJuegoLiveRoomRemota === 'function' && esOperacionEstadoJuegoLiveRoomRemota(solicitud)) {
     return procesarSolicitudEstadoJuegoLiveRoomRemota(solicitud);
+  }
+  if (typeof esOperacionGruposLiveRoomRemota === 'function' && esOperacionGruposLiveRoomRemota(solicitud)) {
+    return procesarSolicitudGruposLiveRoomRemota(solicitud);
   }
 
   const validacion = validarSolicitudLiveRoomRemota(solicitud);

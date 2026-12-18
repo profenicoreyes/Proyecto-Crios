@@ -97,6 +97,7 @@
     var gameStateContract = opts.gameStateContract || window.CRIOS_REMOTE_LIVE_ROOM_GAME_STATE_CONTRACT || null;
     var gameStateModel = opts.gameStateModel || window.CRIOS_LIVE_ROOM_GAME_STATE_MODEL || null;
     var gameStateClientFactory = opts.gameStateClientFactory || window.CRIOS_REMOTE_LIVE_ROOM_GAME_STATE_CLIENT || null;
+    var groupsClientFactory = opts.groupsClientFactory || null;
     var timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0 ? Math.floor(Number(opts.timeoutMs)) : 30000;
 
     function available() {
@@ -321,6 +322,25 @@
       }
     }
 
+    // Optional: names and groups inside a room (LiveRoomGroupsBackend.gs).
+    // context: {roomId, participantId}. Returns null when the module is absent.
+    function createGroupsClient(context) {
+      var factory = groupsClientFactory || window.CRIOS_REMOTE_LIVE_ROOM_GROUPS_CLIENT || null;
+      if (!factory || typeof factory.createClient !== 'function' || !endpoint || !fetchImpl) return null;
+      try {
+        return factory.createClient({
+          endpoint: endpoint,
+          fetchImpl: fetchImpl,
+          credentialStore: credentials,
+          roomId: context && context.roomId,
+          participantId: context && context.participantId,
+          timeoutMs: timeoutMs
+        });
+      } catch (ignore) {
+        return null;
+      }
+    }
+
     return Object.freeze({
       version: VERSION,
       available: available,
@@ -332,6 +352,7 @@
       startLiveRoom: startLiveRoom,
       getLiveRoomStart: getLiveRoomStart,
       createGameStateClient: createGameStateClient,
+      createGroupsClient: createGroupsClient,
       forgetCapability: forgetCapability
     });
   }

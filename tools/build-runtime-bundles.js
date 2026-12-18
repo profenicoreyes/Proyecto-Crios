@@ -40,6 +40,7 @@ const RUNTIME_LAYOUT = Object.freeze([
     'js/live-room/remote/live-room-game-state-contract.js',
     'js/live-room/remote/live-room-client.js',
     'js/live-room/remote/live-room-game-state-client.js',
+    'js/live-room/remote/live-room-groups-client.js',
     'js/live-room/remote/live-room-browser-bootstrap.js',
     'js/live-room/realtime/live-room-realtime-transport.js',
     'js/live-room/realtime/firebase-live-room-realtime-provider.js',
@@ -98,7 +99,9 @@ const RUNTIME_LAYOUT = Object.freeze([
   {file: 'js/crios.js'},
   {bundle: 'runtime-live-room-player', files: [
     'js/runtime/live-room/runtime-live-room-game-state-coordinator.js',
-    'js/runtime/live-room/runtime-live-room-player.js'
+    'js/runtime/live-room/runtime-live-room-player.js',
+    'js/base/base-module-catalog.js',
+    'js/runtime/live-room/runtime-live-room-identity.js'
   ]}
 ]);
 
