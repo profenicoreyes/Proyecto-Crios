@@ -45,7 +45,9 @@
     });
   }
 
-  // options: {groupsClient, grouping, catalog, teacherData?, roomId, onChange?, random?}
+  // options: {groupsClient, grouping, catalog, teacherData?, roomId, room?, baseLayout?, layoutModel?, onChange?, random?}
+  //   baseLayout: the campaign's tree; its modules are the ones drawn and measured.
+  //   Without it, the catalog modules are drawn and progress has no totals.
   function createController(options){
     var opts = options || {};
     var groupsClient = opts.groupsClient;
@@ -53,16 +55,22 @@
     var catalog = opts.catalog;
     var teacherData = opts.teacherData || null;
     var roomId = text(opts.roomId);
+    var room = opts.room || {};
+    var baseLayout = opts.baseLayout && Array.isArray(opts.baseLayout.modules) && opts.baseLayout.modules.length ? opts.baseLayout : null;
+    var layoutModel = opts.layoutModel || null;
     var random = opts.random;
     var onChange = typeof opts.onChange === 'function' ? opts.onChange : function(){};
     if (!groupsClient || !grouping || !catalog) throw new Error('groupsClient, grouping and catalog are required.');
 
     var state = {
       loaded: false, busy: false, dirty: false, revision: 0,
-      groups: [], names: {}, classNames: [], players: [],
+      groups: [], names: {}, classNames: [], players: [], progress: {},
       message: '', error: '',
-      classes: [], currentClass: null
+      classes: [], currentClass: null,
+      results: {savedAt: '', baseCompleted: false}
     };
+    var resultsVersion = '';
+    var autoSaved = false;
 
     var lastEmitted = '';
     // Re-renders only when something changed, so typing in the panel is not interrupted.
@@ -105,7 +113,7 @@
       var r = await groupsClient.getGroups();
       if (!r.success) return emit({error: state.loaded ? '' : r.error.message});
       var data = r.data || {};
-      var patch = {loaded: true, names: data.names || {}, classNames: Array.isArray(data.classNames) ? data.classNames : []};
+      var patch = {loaded: true, names: data.names || {}, classNames: Array.isArray(data.classNames) ? data.classNames : [], progress: data.progress || {}};
       var snapshot = data.groups || {revision: 0, groups: []};
       if (!state.dirty || snapshot.revision > state.revision) {
         patch.groups = snapshot.groups || [];
@@ -113,7 +121,92 @@
         if (state.dirty) patch.message = 'Otra pestaña cambió los grupos: se muestran los guardados.';
         patch.dirty = false;
       }
-      return emit(patch);
+      emit(patch);
+      if (!autoSaved && !state.dirty && baseCompleted()) {
+        autoSaved = true;
+        try { await saveResults(true); } catch (ignore) {}
+      }
+      return getState();
+    }
+
+    // ---- Módulos y avance ----
+
+    function availableModuleIds(){
+      return baseLayout ? baseLayout.modules.map(function(m){ return m.moduleId; }) : catalog.list().map(function(m){ return m.moduleId; });
+    }
+
+    function moduleTitle(moduleId){
+      if (!moduleId) return '';
+      var fromLayout = baseLayout && baseLayout.modules.filter(function(m){ return m.moduleId === moduleId; })[0];
+      if (fromLayout) return fromLayout.title;
+      try { return catalog.get(moduleId).title; } catch (ignore) { return moduleId; }
+    }
+
+    // {solved, total, completed, zones} for one group, or null when the
+    // module is not in the campaign's tree.
+    function groupProgress(group){
+      var entry = state.progress[group.groupId];
+      var completedIds = entry && entry.moduleId === group.moduleId ? entry.completedIds : [];
+      if (!group.moduleId || !baseLayout || !layoutModel) return {solved: completedIds.length, total: 0, completed: false, zones: []};
+      try {
+        var p = layoutModel.computeModuleProgress(baseLayout, group.moduleId, completedIds);
+        var total = p.zones.reduce(function(sum, z){ return sum + z.exerciseCount; }, 0);
+        var solved = p.zones.reduce(function(sum, z){ return sum + z.solvedCount; }, 0);
+        return {solved: solved, total: total, completed: p.completed, zones: p.zones};
+      } catch (ignore) {
+        return {solved: completedIds.length, total: 0, completed: false, zones: []};
+      }
+    }
+
+    function baseCompleted(){
+      var playing = state.groups.filter(function(g){ return g.moduleId && g.participantIds.length; });
+      return state.revision > 0 && playing.length > 0 && playing.every(function(g){ return groupProgress(g).completed; });
+    }
+
+    function resultsData(){
+      return {
+        schemaVersion: '1.0',
+        roomId: roomId,
+        campaignId: text(room.campaignId),
+        publicationId: text(room.publicationId),
+        campaignName: text(room.campaignName),
+        classItemId: state.currentClass ? state.currentClass.itemId : '',
+        classTitle: state.currentClass ? state.currentClass.title : '',
+        savedAt: new Date().toISOString(),
+        baseCompleted: baseCompleted(),
+        groups: state.groups.map(function(g){
+          var p = groupProgress(g);
+          return {
+            groupId: g.groupId,
+            moduleId: g.moduleId,
+            moduleTitle: moduleTitle(g.moduleId),
+            members: g.participantIds.map(function(id){ return nameOf(id) || 'Sin nombre'; }),
+            solved: p.solved,
+            total: p.total,
+            completed: p.completed,
+            zones: p.zones.map(function(z){ return {zoneId: z.zoneId, status: z.status, solvedCount: z.solvedCount, exerciseCount: z.exerciseCount}; })
+          };
+        })
+      };
+    }
+
+    // Saves this game in the teacher's history (kind "game"), one item per room.
+    async function saveResults(automatic, retried){
+      if (!teacherData) return fail('Iniciá sesión para guardar los resultados.');
+      if (!state.groups.length) return fail('Todavía no hay grupos.');
+      var data = resultsData();
+      var title = (data.campaignName || 'Partida') + (data.classTitle ? ' · ' + data.classTitle : '') + ' · ' + data.savedAt.slice(0, 10);
+      if (!automatic) emit({busy: true, error: '', message: 'Guardando resultados…'});
+      try {
+        var saved = await teacherData.save('game', {itemId: 'game-' + roomId, title: title, data: data, expectedUpdatedAt: resultsVersion});
+        resultsVersion = saved.updatedAt;
+        return emit({busy: false, results: {savedAt: data.savedAt, baseCompleted: data.baseCompleted},
+          message: data.baseCompleted ? '¡Base completa! Los resultados quedaron en tu historial.' : 'Resultados guardados en tu historial.'});
+      } catch (error) {
+        if (error && error.code === 'SIGNED_OUT') return emit({busy: false, message: data.baseCompleted ? '¡Base completa! Iniciá sesión para guardar los resultados en tu historial.' : 'Iniciá sesión para guardar los resultados.'});
+        if (error && error.code === 'CONFLICT' && !retried) { resultsVersion = error.data && error.data.updatedAt || ''; return saveResults(automatic, true); }
+        return fail(error && error.message || 'No se pudieron guardar los resultados.');
+      }
     }
 
     function formRandom(size){
@@ -162,7 +255,7 @@
     function drawModules(){
       var groups = state.groups.filter(function(g){ return g.participantIds.length; });
       if (!groups.length) return fail('Primero armá los grupos.');
-      var moduleIds = catalog.list().map(function(m){ return m.moduleId; });
+      var moduleIds = availableModuleIds();
       var assignment;
       try {
         assignment = grouping.assignModules(groups.map(function(g){ return g.groupId; }), moduleIds,
@@ -170,7 +263,7 @@
       } catch (error) {
         if (error && error.code === grouping.ERROR_CODES.NOT_ENOUGH_MODULES) {
           var min = grouping.minimumGroupSize(state.players.length, moduleIds.length);
-          return fail('Hay ' + groups.length + ' grupos y la base tiene ' + moduleIds.length + ' módulos. Armá grupos de ' + min + ' o más.');
+          return fail('Hay ' + groups.length + ' grupos y ' + (baseLayout ? 'esta campaña tiene ' : 'la base tiene ') + moduleIds.length + (moduleIds.length === 1 ? ' módulo' : ' módulos') + '. Armá grupos de ' + min + ' o más' + (baseLayout ? ', o sumá módulos a la campaña en Studio.' : '.'));
         }
         throw error;
       }
@@ -303,6 +396,7 @@
 
     return Object.freeze({
       getState: getState, setRoster: setRoster, refresh: refresh, unassigned: unassigned, nameOf: nameOf,
+      moduleTitle: moduleTitle, groupProgress: groupProgress, baseCompleted: baseCompleted, saveResults: function(){ return saveResults(false); },
       formRandom: formRandom, startManual: startManual, addGroup: addGroup, removeGroup: removeGroup, move: move,
       placeLateJoiners: placeLateJoiners, drawModules: drawModules, save: save,
       loadClasses: loadClasses, selectClass: selectClass, saveClass: saveClass, useSavedTeams: useSavedTeams
@@ -334,10 +428,6 @@
     var lastState = null;
 
     function act(fn){ return function(){ Promise.resolve().then(fn).catch(function(e){ console.error(e); }); }; }
-
-    function moduleTitle(moduleId){
-      try { return catalog.get(moduleId).title; } catch (ignore) { return moduleId; }
-    }
 
     function render(state){
       lastState = state;
@@ -385,6 +475,7 @@
       build.appendChild(button('Individual', function(){ controller.formRandom(1); }, true));
       container.appendChild(build);
 
+      if (controller.baseCompleted()) container.appendChild(el('p', 'host-groups__done', '¡Base completa! Todos los grupos terminaron su módulo.'));
       if (state.error) container.appendChild(el('p', 'host-groups__error', state.error));
       else if (state.message) container.appendChild(el('p', 'host-console__help host-groups__message', state.message));
 
@@ -394,9 +485,19 @@
         var card = el('div', 'host-groups__group');
         var top = el('div', 'host-groups__group-head');
         top.appendChild(el('strong', '', g.groupId.replace('grupo-', 'Grupo ')));
-        top.appendChild(el('span', 'host-console__chip', g.moduleId ? moduleTitle(g.moduleId) : 'sin módulo'));
+        top.appendChild(el('span', 'host-console__chip', g.moduleId ? controller.moduleTitle(g.moduleId) : 'sin módulo'));
         if (!g.participantIds.length) top.appendChild(button('Quitar', function(){ controller.removeGroup(g.groupId); }, true));
         card.appendChild(top);
+        if (g.moduleId && state.revision) {
+          var p = controller.groupProgress(g);
+          card.dataset.completed = String(p.completed);
+          var bar = el('div', 'host-groups__progress');
+          var fill = el('span', 'host-groups__progress-fill');
+          fill.style.width = (p.total ? Math.round(100 * p.solved / p.total) : 0) + '%';
+          bar.appendChild(fill);
+          card.appendChild(bar);
+          card.appendChild(el('div', 'host-groups__progress-text', p.completed ? '✓ Módulo completo' : (p.total ? p.solved + ' de ' + p.total + ' ejercicios' : p.solved + (p.solved === 1 ? ' ejercicio resuelto' : ' ejercicios resueltos'))));
+        }
         var ul = el('ul', 'host-groups__members');
         g.participantIds.forEach(function(id){ ul.appendChild(memberRow(id, g.groupId, state)); });
         if (!g.participantIds.length) ul.appendChild(el('li', 'host-console__empty host-console__empty--compact', 'Sin estudiantes'));
@@ -423,6 +524,11 @@
         var saveButton = button('Guardar grupos', act(controller.save));
         saveButton.disabled = state.busy || !state.dirty;
         actions.appendChild(saveButton);
+        if (signedIn() && state.revision) {
+          var resultsButton = button('Guardar resultados', act(controller.saveResults), true);
+          resultsButton.disabled = state.busy;
+          actions.appendChild(resultsButton);
+        }
       }
       container.appendChild(actions);
     }
@@ -473,10 +579,15 @@
     var view = null;
     var controller = createController({
       groupsClient: groupsClient, grouping: grouping, catalog: catalog, roomId: context.roomId,
+      room: {campaignId: context.campaignId, publicationId: context.publicationId, campaignName: context.campaignName},
+      baseLayout: context.baseLayout || null, layoutModel: window.CRIOS_BASE_LAYOUT_MODEL || null,
       teacherData: {
         list: function(kind){ return signedIn() ? teacherData.list(kind) : Promise.resolve([]); },
-        get: function(kind, id){ return teacherData.get(kind, id); },
-        save: function(kind, item){ return teacherData.save(kind, item); }
+        get: function(kind, id){ return signedIn() ? teacherData.get(kind, id) : Promise.reject(Object.assign(new Error('Iniciá sesión.'), {code: 'SIGNED_OUT'})); },
+        save: function(kind, item){
+          if (!signedIn()) return Promise.reject(Object.assign(new Error('Iniciá sesión.'), {code: 'SIGNED_OUT'}));
+          return teacherData.save(kind, item);
+        }
       },
       onChange: function(state){ window.CRIOS_HOST_PARTICIPANT_NAMES = state.names; if (view) view.render(state); }
     });

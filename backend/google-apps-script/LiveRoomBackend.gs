@@ -939,7 +939,7 @@ function limpiarLiveRoomsVencidasRemota(libro, nowIso) {
         fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_GAME_STATE_HEADERS));
     }
     if (typeof CRIOS_LIVE_ROOM_GROUPS_SHEETS !== 'undefined') {
-      ['NAMES', 'GROUPS', 'CLASS'].forEach(clave => {
+      ['NAMES', 'GROUPS', 'CLASS', 'PROGRESS'].forEach(clave => {
         const hojaGrupos = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GROUPS_SHEETS[clave], CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave]);
         filtrarFilasHojaLiveRoomRemota(hojaGrupos, CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave].length,
           fila => !salasBorradas.has(String(fila[0])), archivo(CRIOS_LIVE_ROOM_GROUPS_HEADERS[clave]));

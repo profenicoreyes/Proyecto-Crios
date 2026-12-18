@@ -1440,6 +1440,7 @@
     var state = {status: 'LOADING', name: '', suggestedName: nameStore.get(), classNames: [], availableNames: [], group: null, busy: false, error: ''};
     var last = '';
     var editing = false;
+    var pending = [];
     function emit(patch){
       Object.assign(state, patch || {});
       var snapshot = JSON.stringify(state);
@@ -1469,8 +1470,13 @@
         label: found.groupId.replace('grupo-', 'Grupo '),
         moduleId: found.moduleId || '',
         moduleTitle: moduleTitle(found.moduleId),
-        members: found.participantIds.filter(function(id){ return id !== participantId; }).map(function(id){ return names[id] || ''; }).filter(Boolean)
+        members: found.participantIds.filter(function(id){ return id !== participantId; }).map(function(id){ return names[id] || ''; }).filter(Boolean),
+        completedIds: (function(){
+          var entry = data.progress && data.progress[found.groupId];
+          return entry && entry.moduleId === (found.moduleId || '') && Array.isArray(entry.completedIds) ? entry.completedIds : [];
+        })()
       } : null;
+      if (group && pending.length) setTimeout(flushPending, 0);
       return emit({
         status: mine && !editing ? 'READY' : 'NEEDS_NAME',
         name: mine,
@@ -1493,9 +1499,32 @@
       return refresh();
     }
 
+    // An exercise solved by this student counts for the whole group. Solved
+    // before the teacher saved the groups, it waits until there is a group.
+    async function flushPending(){
+      if (!state.group || !pending.length) return getState();
+      var items = pending.slice();
+      pending = [];
+      var failedItems = [];
+      for (var i = 0; i < items.length; i += 1) {
+        var r = await groupsClient.reportProgress(items[i]);
+        if (!r.success && r.error && r.error.code !== 'INVALID_REQUEST') failedItems.push(items[i]);
+      }
+      pending = failedItems.concat(pending);
+      return refresh();
+    }
+
+    function recordSolved(itemId){
+      var id = text(itemId);
+      if (!id) return false;
+      if (pending.indexOf(id) < 0) pending.push(id);
+      if (state.group) flushPending();
+      return true;
+    }
+
     function changeName(){ editing = true; return emit({status: 'NEEDS_NAME', error: ''}); }
 
-    return Object.freeze({getState: getState, refresh: refresh, submitName: submitName, changeName: changeName});
+    return Object.freeze({getState: getState, refresh: refresh, submitName: submitName, changeName: changeName, recordSolved: recordSolved, pendingCount: function(){ return pending.length; }});
   }
 
   // ---- DOM ----

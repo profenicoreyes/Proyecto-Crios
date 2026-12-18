@@ -2531,7 +2531,7 @@
 
   var VERSION = '1.0.0';
   var PROTOCOL_VERSION = '1.0';
-  var OPERATIONS = Object.freeze({SET_NAME: 'setLiveRoomPlayerName', SET_GROUPS: 'setLiveRoomGroups', GET_GROUPS: 'getLiveRoomGroups', SET_CLASS: 'setLiveRoomClassList'});
+  var OPERATIONS = Object.freeze({SET_NAME: 'setLiveRoomPlayerName', SET_GROUPS: 'setLiveRoomGroups', GET_GROUPS: 'getLiveRoomGroups', SET_CLASS: 'setLiveRoomClassList', REPORT_PROGRESS: 'reportLiveRoomGroupProgress'});
   var RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000]);
 
   function text(value){ return typeof value === 'string' ? value.trim() : ''; }
@@ -2594,6 +2594,7 @@
       setPlayerName: function(displayName){ return send(OPERATIONS.SET_NAME, {displayName: String(displayName || '').replace(/\s+/g, ' ').trim().slice(0, 60)}, true); },
       setGroups: function(groups, expectedRevision){ return send(OPERATIONS.SET_GROUPS, {groups: groups, expectedRevision: expectedRevision}, true); },
       setClassList: function(names){ return send(OPERATIONS.SET_CLASS, {names: Array.isArray(names) ? names : []}, true); },
+      reportProgress: function(itemId){ return send(OPERATIONS.REPORT_PROGRESS, {itemId: text(itemId)}, true); },
       getGroups: function(){ return send(OPERATIONS.GET_GROUPS, {}, false); }
     });
   }

@@ -225,7 +225,18 @@
       var href = text(publication.href);
       if (!publication.available || !campaignId || !publicationId || !href) return null;
       var missionOrder = normalizedMissionOrder(publication.missionOrder);
-      return frozen({campaignId: campaignId, publicationId: publicationId, href: href, missionOrder: missionOrder});
+      var normalized = {campaignId: campaignId, publicationId: publicationId, href: href, missionOrder: missionOrder};
+      var layout = validBaseLayout(publication.baseLayout);
+      if (layout) normalized.baseLayout = layout;
+      return frozen(normalized);
+    }
+
+    // The base tree (modules and zones) travels to the console so it can draw
+    // modules and show each group's progress. Only a valid tree is kept.
+    function validBaseLayout(value) {
+      var model = window.CRIOS_BASE_LAYOUT_MODEL;
+      if (!value || typeof value !== 'object' || !model || typeof model.validateBaseLayout !== 'function') return null;
+      try { model.validateBaseLayout(value); return JSON.parse(JSON.stringify(value)); } catch (ignore) { return null; }
     }
 
     function setPublication(publication) {
@@ -251,6 +262,7 @@
         missionOrder: normalizedMissionOrder(publication && publication.missionOrder),
         playerHref: text(playerHref)
       };
+      if (publication && publication.baseLayout) context.baseLayout = publication.baseLayout;
       if (!context.roomId || !context.participantId || !context.campaignId || !context.publicationId || !context.playerHref) return false;
       return storage && typeof storage.set === 'function' ? storage.set(context) === true : false;
     }
@@ -575,10 +587,21 @@
       return order;
     }
 
+    function publicationBaseLayout(launch, missionOrder) {
+      var model = window.CRIOS_BASE_LAYOUT_MODEL;
+      if (!missionOrder.length || !model || typeof model.resolveBaseLayout !== 'function') return null;
+      try {
+        var publication = studio.publication.getPublication(launch.publicationId);
+        return model.resolveBaseLayout(publication && publication.content);
+      } catch (ignoreLayout) { return null; }
+    }
+
     function syncPublication() {
       var launch = studio.runtimeLaunch.getState();
       var missionOrder = publicationMissionOrder(launch);
       var publication = launch ? Object.assign({}, launch, {missionOrder:missionOrder}) : launch;
+      var baseLayout = launch ? publicationBaseLayout(launch, missionOrder) : null;
+      if (publication && baseLayout) publication.baseLayout = baseLayout;
       var signature = [launch && launch.available, launch && launch.campaignId, launch && launch.publicationId, launch && launch.href, missionOrder.join(',')].join('|');
       if (signature === lastPublicationSignature) return;
       lastPublicationSignature = signature;

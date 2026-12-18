@@ -7,25 +7,34 @@
 //   setLiveRoomPlayerName  el alumno informa el nombre con que se ve en la consola
 //   setLiveRoomGroups      el docente guarda el armado de grupos y el módulo de cada uno
 //   setLiveRoomClassList   el docente carga la lista de la clase para que cada alumno elija su nombre
-//   getLiveRoomGroups      cualquier participante lee el armado, los nombres y la lista de la clase
+//   reportLiveRoomGroupProgress  un alumno avisa que su grupo resolvió un ejercicio
+//   getLiveRoomGroups      cualquier participante lee el armado, los nombres, la lista de la clase
+//                          y el avance de cada grupo
 //
 // Datos en dos hojas propias, así no cambian los encabezados de las hojas existentes:
 //   CRIOS_SALA_NOMBRES  ROOM_ID | PARTICIPANT_ID | DISPLAY_NAME | UPDATED_AT
 //   CRIOS_SALA_GRUPOS   ROOM_ID | REVISION | GROUPS_JSON | UPDATED_AT | UPDATED_BY
 //   CRIOS_SALA_CLASE    ROOM_ID | NAMES_JSON | UPDATED_AT
+//   CRIOS_SALA_AVANCE   ROOM_ID | GROUP_ID | MODULE_ID | COMPLETED_JSON | UPDATED_AT
+//
+// El avance es por grupo y por módulo: si el docente vuelve a sortear, el grupo
+// empieza el módulo nuevo desde cero y el anterior queda guardado.
 
 const CRIOS_LIVE_ROOM_GROUPS_OPERATIONS = Object.freeze({
   SET_NAME: 'setLiveRoomPlayerName',
   SET_GROUPS: 'setLiveRoomGroups',
   GET_GROUPS: 'getLiveRoomGroups',
-  SET_CLASS: 'setLiveRoomClassList'
+  SET_CLASS: 'setLiveRoomClassList',
+  REPORT_PROGRESS: 'reportLiveRoomGroupProgress'
 });
-const CRIOS_LIVE_ROOM_GROUPS_SHEETS = Object.freeze({NAMES: 'CRIOS_SALA_NOMBRES', GROUPS: 'CRIOS_SALA_GRUPOS', CLASS: 'CRIOS_SALA_CLASE'});
+const CRIOS_LIVE_ROOM_GROUPS_SHEETS = Object.freeze({NAMES: 'CRIOS_SALA_NOMBRES', GROUPS: 'CRIOS_SALA_GRUPOS', CLASS: 'CRIOS_SALA_CLASE', PROGRESS: 'CRIOS_SALA_AVANCE'});
 const CRIOS_LIVE_ROOM_GROUPS_HEADERS = Object.freeze({
   NAMES: Object.freeze(['ROOM_ID', 'PARTICIPANT_ID', 'DISPLAY_NAME', 'UPDATED_AT']),
   GROUPS: Object.freeze(['ROOM_ID', 'REVISION', 'GROUPS_JSON', 'UPDATED_AT', 'UPDATED_BY']),
-  CLASS: Object.freeze(['ROOM_ID', 'NAMES_JSON', 'UPDATED_AT'])
+  CLASS: Object.freeze(['ROOM_ID', 'NAMES_JSON', 'UPDATED_AT']),
+  PROGRESS: Object.freeze(['ROOM_ID', 'GROUP_ID', 'MODULE_ID', 'COMPLETED_JSON', 'UPDATED_AT'])
 });
+const CRIOS_LIVE_ROOM_GROUPS_MAX_COMPLETED = 500;
 const CRIOS_LIVE_ROOM_GROUPS_MAX_CLASS_NAMES = 200;
 const CRIOS_LIVE_ROOM_GROUPS_MAX_NAME_LENGTH = 60;
 const CRIOS_LIVE_ROOM_GROUPS_MAX_GROUPS = 64;
@@ -66,7 +75,8 @@ function validarSolicitudGruposLiveRoomRemota(solicitud) {
   const base = ['roomId', 'participantId', 'capabilityToken'];
   const claves = solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_NAME ? base.concat(['displayName']) :
     solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_GROUPS ? base.concat(['groups', 'expectedRevision']) :
-    solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_CLASS ? base.concat(['names']) : base;
+    solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_CLASS ? base.concat(['names']) :
+    solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.REPORT_PROGRESS ? base.concat(['itemId']) : base;
   if (!clavesExactasLiveRoomRemota(p, claves) ||
       cadenaNormalizadaLiveRoomRemota(p.roomId, 160) !== p.roomId ||
       cadenaNormalizadaLiveRoomRemota(p.participantId, 160) !== p.participantId ||
@@ -85,6 +95,9 @@ function validarSolicitudGruposLiveRoomRemota(solicitud) {
   }
   if (solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_CLASS && !listaClaseValidaGruposLiveRoomRemota(p.names)) {
     return {ok: false, code: CRIOS_LIVE_ROOM_GROUPS_ERROR_CODES.GROUPS_INVALID, message: 'names must be up to ' + CRIOS_LIVE_ROOM_GROUPS_MAX_CLASS_NAMES + ' different valid names.'};
+  }
+  if (solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.REPORT_PROGRESS && !idGruposLiveRoomRemota(p.itemId)) {
+    return {ok: false, code: CRIOS_LIVE_ROOM_ERROR_CODES.INVALID_REQUEST, message: 'itemId is invalid.'};
   }
   return {ok: true};
 }
@@ -174,6 +187,64 @@ function leerClaseGruposLiveRoomRemota(libro, roomId) {
   return {row: fila, names: JSON.parse(v[1].charAt(0) === '~' ? v[1].slice(1) : v[1])};
 }
 
+function leerAvanceGruposLiveRoomRemota(libro, roomId) {
+  const hoja = obtenerHojaLecturaLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GROUPS_SHEETS.PROGRESS, CRIOS_LIVE_ROOM_GROUPS_HEADERS.PROGRESS);
+  const filas = {};
+  if (!hoja || hoja.getLastRow() < 2) return {hoja: hoja, filas: filas};
+  const valores = hoja.getRange(2, 1, hoja.getLastRow() - 1, CRIOS_LIVE_ROOM_GROUPS_HEADERS.PROGRESS.length).getDisplayValues();
+  for (let i = 0; i < valores.length; i += 1) {
+    if (valores[i][0] !== roomId) continue;
+    const json = valores[i][3].charAt(0) === '~' ? valores[i][3].slice(1) : valores[i][3];
+    filas[valores[i][1] + '|' + valores[i][2]] = {row: i + 2, groupId: valores[i][1], moduleId: valores[i][2], completedIds: JSON.parse(json || '[]'), updatedAt: valores[i][4]};
+  }
+  return {hoja: hoja, filas: filas};
+}
+
+// Avance actual de cada grupo, con el módulo que tiene asignado ahora.
+function avancePorGrupoLiveRoomRemota(libro, roomId, groups) {
+  const filas = leerAvanceGruposLiveRoomRemota(libro, roomId).filas;
+  const avance = {};
+  groups.forEach(function(g) {
+    const fila = filas[g.groupId + '|' + g.moduleId];
+    avance[g.groupId] = {moduleId: g.moduleId, completedIds: fila ? fila.completedIds : [], updatedAt: fila ? fila.updatedAt : ''};
+  });
+  return avance;
+}
+
+function procesarAvanceGruposLiveRoomRemota(libro, solicitud, requestHash) {
+  const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
+  if (replay) return replay;
+  const nowIso = ahoraIsoLiveRoomRemota();
+  const auth = autorizarGruposLiveRoomRemota(libro, solicitud, nowIso, false);
+  if (!auth.ok) return auth.response;
+  const grupos = leerGruposLiveRoomRemota(libro, auth.room.roomId).snapshot.groups;
+  const grupo = grupos.filter(function(g) { return g.participantIds.indexOf(solicitud.payload.participantId) >= 0; })[0];
+  if (!grupo) {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, 'GROUP_REQUIRED', 'The participant has no group yet.', false);
+  }
+  const leido = leerAvanceGruposLiveRoomRemota(libro, auth.room.roomId);
+  const actual = leido.filas[grupo.groupId + '|' + grupo.moduleId];
+  const completados = actual ? actual.completedIds.slice() : [];
+  if (completados.indexOf(solicitud.payload.itemId) < 0) {
+    if (completados.length >= CRIOS_LIVE_ROOM_GROUPS_MAX_COMPLETED) {
+      return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_GROUPS_ERROR_CODES.GROUPS_INVALID, 'Too many completed items.', false);
+    }
+    completados.push(solicitud.payload.itemId);
+    const hoja = leido.hoja || obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_GROUPS_SHEETS.PROGRESS, CRIOS_LIVE_ROOM_GROUPS_HEADERS.PROGRESS);
+    const fila = actual ? actual.row : hoja.getLastRow() + 1;
+    hoja.getRange(fila, 1, 1, CRIOS_LIVE_ROOM_GROUPS_HEADERS.PROGRESS.length).setValues([[
+      textoCeldaLiveRoomRemota(auth.room.roomId),
+      textoCeldaLiveRoomRemota(grupo.groupId),
+      textoCeldaLiveRoomRemota(grupo.moduleId),
+      '~' + JSON.stringify(completados),
+      textoCeldaLiveRoomRemota(nowIso)
+    ]]);
+  }
+  const data = {groupId: grupo.groupId, moduleId: grupo.moduleId, completedIds: completados};
+  guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
+  return crearRespuestaLiveRoomRemota(solicitud, true, data);
+}
+
 function procesarSetClaseGruposLiveRoomRemota(libro, solicitud, requestHash) {
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
@@ -258,8 +329,10 @@ function procesarGetGruposLiveRoomRemota(libro, solicitud) {
   const nowIso = ahoraIsoLiveRoomRemota();
   const auth = autorizarGruposLiveRoomRemota(libro, solicitud, nowIso, true);
   if (!auth.ok) return auth.response;
+  const snapshot = leerGruposLiveRoomRemota(libro, auth.room.roomId).snapshot;
   return crearRespuestaLiveRoomRemota(solicitud, true, {
-    groups: leerGruposLiveRoomRemota(libro, auth.room.roomId).snapshot,
+    groups: snapshot,
+    progress: avancePorGrupoLiveRoomRemota(libro, auth.room.roomId, snapshot.groups),
     names: leerNombresGruposLiveRoomRemota(libro, auth.room.roomId).nombres,
     classNames: leerClaseGruposLiveRoomRemota(libro, auth.room.roomId).names
   });
@@ -289,6 +362,7 @@ function procesarSolicitudGruposLiveRoomRemota(solicitud) {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
     bloqueoTomado = true;
     if (solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_NAME) return procesarSetNombreGruposLiveRoomRemota(libro, solicitud, preparado.requestHash);
+    if (solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.REPORT_PROGRESS) return procesarAvanceGruposLiveRoomRemota(libro, solicitud, preparado.requestHash);
     if (solicitud.operation === CRIOS_LIVE_ROOM_GROUPS_OPERATIONS.SET_CLASS) return procesarSetClaseGruposLiveRoomRemota(libro, solicitud, preparado.requestHash);
     return procesarSetGruposLiveRoomRemota(libro, solicitud, preparado.requestHash);
   } catch (error) {

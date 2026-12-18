@@ -33,6 +33,8 @@ function reply(req,data,error){return {ok:true,status:200,text:async()=>JSON.str
 
   sent.length=0;r=await c.setClassList(['Ana','Beto']);
   ok(r.success,'set class list');eq(sent[0].req.operation,'setLiveRoomClassList','class list operation');eq(sent[0].req.payload.names,['Ana','Beto'],'class names sent');
+  sent.length=0;r=await c.reportProgress(' energy ');
+  ok(r.success,'report progress');eq(sent[0].req.operation,'reportLiveRoomGroupProgress','progress operation');eq(sent[0].req.payload.itemId,'energy','item trimmed');
   r=await c.getGroups();
   ok(r.success,'get groups');eq(r.data.names['player-1'],'Ana','names returned');eq(r.data.groups.revision,2,'revision returned');
 

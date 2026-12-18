@@ -208,6 +208,33 @@ res = call(request('getLiveRoomGroups', id('req'), as('dani')));
 check(res.success && JSON.stringify(res.data.classNames) === JSON.stringify(['Ana Pérez', 'Beto', 'Caro']), 'players read the class list');
 check(book.getSheetByName('CRIOS_SALA_CLASE').rows.filter(r => r[0] === roomId).length === 1, 'one class row per room');
 
+// Avance por grupo (grupos guardados: g1 = [ana], módulo vacío)
+res = call(request('setLiveRoomGroups', id('req'), Object.assign({}, host, { groups: [
+  { groupId: 'grupo-1', moduleId: 'energia', participantIds: ['ana', 'beto'] },
+  { groupId: 'grupo-2', moduleId: 'invernadero', participantIds: ['caro'] }
+], expectedRevision: 2 })));
+check(res.success, 'groups with modules saved for progress');
+res = call(request('reportLiveRoomGroupProgress', id('req'), Object.assign(as('dani'), { itemId: 'energy' })));
+check(!res.success && res.error.code === 'GROUP_REQUIRED', 'a student without group cannot report');
+res = call(request('reportLiveRoomGroupProgress', id('req'), Object.assign(as('ana'), { itemId: 'bad id' })));
+check(!res.success && res.error.code === 'INVALID_REQUEST', 'invalid item rejected');
+res = call(request('reportLiveRoomGroupProgress', id('req'), Object.assign(as('ana'), { itemId: 'energy' })));
+check(res.success && res.data.groupId === 'grupo-1' && res.data.completedIds.join() === 'energy', 'student reports for their group');
+res = call(request('reportLiveRoomGroupProgress', id('req'), Object.assign(as('beto'), { itemId: 'energy' })));
+check(res.success && res.data.completedIds.length === 1, 'same item from a group mate is not duplicated');
+res = call(request('reportLiveRoomGroupProgress', id('req'), Object.assign(as('beto'), { itemId: 'energy-2' })));
+check(res.success && res.data.completedIds.join() === 'energy,energy-2', 'group mates add to the same progress');
+res = call(request('getLiveRoomGroups', id('req'), as('caro')));
+check(res.success && res.data.progress['grupo-1'].completedIds.length === 2 && res.data.progress['grupo-2'].completedIds.length === 0, 'progress per group is returned');
+check(res.data.progress['grupo-1'].moduleId === 'energia', 'progress says the module');
+res = call(request('setLiveRoomGroups', id('req'), Object.assign({}, host, { groups: [
+  { groupId: 'grupo-1', moduleId: 'cocina', participantIds: ['ana', 'beto'] },
+  { groupId: 'grupo-2', moduleId: 'invernadero', participantIds: ['caro'] }
+], expectedRevision: 3 })));
+res = call(request('getLiveRoomGroups', id('req'), as('caro')));
+check(res.data.progress['grupo-1'].completedIds.length === 0, 'a new module starts from zero');
+check(book.getSheetByName('CRIOS_SALA_AVANCE').rows.filter(r => r[0] === roomId).length === 1, 'old module progress kept in the sheet');
+
 // Sala vencida
 now = '2026-08-13T23:00:00.000Z';
 res = call(request('getLiveRoomGroups', id('req'), as('ana')));
@@ -219,6 +246,7 @@ limpiarLiveRoomsVencidasRemota(book, now);
 check(book.getSheetByName('CRIOS_SALA_GRUPOS').rows.filter(r => r[0] === roomId).length === 0, 'cleanup removes groups of old rooms');
 check(book.getSheetByName('CRIOS_SALA_NOMBRES').rows.filter(r => r[0] === roomId).length === 0, 'cleanup removes names of old rooms');
 check(book.getSheetByName('CRIOS_SALA_CLASE').rows.filter(r => r[0] === roomId).length === 0, 'cleanup removes class lists of old rooms');
+check(book.getSheetByName('CRIOS_SALA_AVANCE').rows.filter(r => r[0] === roomId).length === 0, 'cleanup removes progress of old rooms');
 
 console.log((failed ? 'FAIL' : 'PASS') + ' live-room-groups-backend ' + (total - failed) + '/' + total);
 process.exit(failed ? 1 : 0);

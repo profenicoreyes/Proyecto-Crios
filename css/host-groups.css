@@ -18,3 +18,9 @@
 .host-groups__name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .host-groups__move{max-width:120px;padding:4px 6px!important;font-size:.82rem!important}
 .host-groups__actions{justify-content:flex-end}
+.host-groups__progress{height:6px;border-radius:999px;background:rgba(120,221,255,.15);overflow:hidden;margin:4px 0 6px}
+.host-groups__progress-fill{display:block;height:100%;background:var(--cyan);border-radius:999px;transition:width .4s}
+.host-groups__group[data-completed="true"]{border-color:rgba(68,224,139,.6)}
+.host-groups__group[data-completed="true"] .host-groups__progress-fill{background:var(--ok)}
+.host-groups__progress-text{color:var(--muted);font-size:.8rem;margin-bottom:8px}
+.host-groups__done{margin:0;padding:10px 12px;border-radius:12px;background:rgba(68,224,139,.12);border:1px solid rgba(68,224,139,.5);color:var(--ok);font-weight:800}

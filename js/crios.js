@@ -1331,6 +1331,8 @@ function synchronizeLiveRoomGameState(){
 }
 
 function recordCommittedLiveRoomMission(missionId){
+  const identity=window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY_CONTROLLER||null;
+  if(identity&&typeof identity.recordSolved==='function'){try{identity.recordSolved(missionId)}catch(error){}}
   const controller=liveRoomPlayerController();
   if(!controller||typeof controller.recordCommittedMission!=='function') return false;
   try{return controller.recordCommittedMission(missionId)!==false}

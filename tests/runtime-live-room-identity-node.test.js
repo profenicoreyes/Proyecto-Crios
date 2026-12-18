@@ -34,6 +34,24 @@ const api=window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY;
   s=await c.refresh();eq(s.status,'NEEDS_NAME','a refresh does not close the name card while changing it');
   s=await c.submitName('Ana María');eq(s.status,'READY','new name saved');eq(s.name,'Ana María','renamed');
   const before=states.length;await c.refresh();await c.refresh();ok(states.length-before<=1,'no re-render without changes');
+  // Ejercicios resueltos: cuentan para el grupo; antes de tener grupo quedan en espera
+  {
+    const srv={names:{me:'Ana'},classNames:[],groups:{revision:0,groups:[]},progress:{}};const reported=[];let failReport=false;
+    const gc={getGroups:async()=>({success:true,data:JSON.parse(JSON.stringify(srv))}),setPlayerName:async()=>({success:true}),
+      reportProgress:async id=>{reported.push(id);if(failReport)return {success:false,error:{code:'TRANSPORT_FAILED'}};const g=srv.groups.groups[0];const e=srv.progress[g.groupId]||(srv.progress[g.groupId]={moduleId:g.moduleId,completedIds:[]});if(!e.completedIds.includes(id))e.completedIds.push(id);return {success:true,data:e}}};
+    const pc=api.createIdentityController({groupsClient:gc,participantId:'me',nameStore:{get:()=>'',set:()=>{}}});
+    await pc.refresh();
+    ok(pc.recordSolved('energy'),'solved recorded');eq(reported.length,0,'nothing sent without group');eq(pc.pendingCount(),1,'kept pending');
+    srv.groups={revision:1,groups:[{groupId:'grupo-1',moduleId:'energia',participantIds:['me']}]};
+    await pc.refresh();await new Promise(r=>setTimeout(r,20));
+    eq(reported,['energy'],'pending sent once the group exists');eq(pc.pendingCount(),0,'pending cleared');
+    let st=pc.getState();eq(st.group.completedIds,['energy'],'group progress visible to the student');
+    failReport=true;pc.recordSolved('greenhouse');await new Promise(r=>setTimeout(r,20));
+    eq(pc.pendingCount(),1,'failed report stays pending');
+    failReport=false;await pc.refresh();await new Promise(r=>setTimeout(r,20));
+    eq(pc.pendingCount(),0,'retried on next refresh');eq(pc.getState().group.completedIds,['energy','greenhouse'],'both count');
+    ok(!pc.recordSolved(''),'empty id ignored');
+  }
   let threw=false;try{api.createIdentityController({groupsClient})}catch(e){threw=true}ok(threw,'participant required');
   // Lectura que falla no rompe el estado
   const bad=api.createIdentityController({groupsClient:{getGroups:async()=>({success:false,error:{code:'T',message:'t'}})},participantId:'me',nameStore});

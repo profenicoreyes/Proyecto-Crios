@@ -96,6 +96,10 @@
         missionOrder: normalizedMissionOrder(parsed.missionOrder),
         playerHref: text(parsed.playerHref)
       };
+      var model = window.CRIOS_BASE_LAYOUT_MODEL;
+      if (parsed.baseLayout && model && typeof model.validateBaseLayout === 'function') {
+        try { model.validateBaseLayout(parsed.baseLayout); context.baseLayout = parsed.baseLayout; } catch (ignoreLayout) {}
+      }
       return context.roomId && context.participantId && context.campaignId && context.publicationId && context.playerHref ? context : null;
     } catch (ignore) { return null; }
   }
