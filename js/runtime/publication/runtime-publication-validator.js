@@ -13,6 +13,14 @@
     var names={};value.adjustments.forEach(function(adjustment,index){var path='$.content.finalEvaluation.adjustments['+index+']';if(!internal.exactKeys(adjustment,['name','operation','values'])||!internal.nonEmpty(adjustment.name)||names[adjustment.name]||['add','subtract'].indexOf(adjustment.operation)<0||!Array.isArray(adjustment.values)||!adjustment.values.length||adjustment.values.some(function(item){return!Number.isFinite(item);}))issues.push(internal.issue(E.INVALID_FINAL_EVALUATION,'Final adjustment is invalid.',path,null));else names[adjustment.name]=true;});
     return issues;
   }
+  // Optional tree of modules and zones. Old publications have none and stay valid.
+  function baseLayoutIssue(content,missionOrder){
+    if(!Object.prototype.hasOwnProperty.call(content,'baseLayout'))return null;
+    var model=window.CRIOS_BASE_LAYOUT_MODEL;
+    if(!model||typeof model.validateBaseLayout!=='function')return internal.issue(E.INVALID_BASE_LAYOUT,'Base layout model is unavailable.','$.content.baseLayout',null);
+    try{model.validateBaseLayout(content.baseLayout,missionOrder);}catch(error){return internal.issue(E.INVALID_BASE_LAYOUT,String(error&&error.message||error),'$.content.baseLayout',null);}
+    return null;
+  }
   function handlerIssue(api,spec,index){
     if(api.has(spec.handlerId,spec.handlerVersion))return null;
     var idExists=api.list().some(function(handler){return handler.handlerId===spec.handlerId;});
@@ -45,6 +53,7 @@
     });
     if(JSON.stringify(required)!==JSON.stringify(manifest.requiredHandlers))issues.push(internal.issue(E.INVALID_EXECUTION_MANIFEST,'requiredHandlers does not match mission specs.','$.content.runtimeExecutionManifest.requiredHandlers',{expected:required,actual:manifest.requiredHandlers}));
     Array.prototype.push.apply(issues,finalEvaluationIssues(content.finalEvaluation));
+    var layoutIssue=baseLayoutIssue(content,manifest.missionOrder);if(layoutIssue)issues.push(layoutIssue);
     return internal.validation(issues.length===0,issues);
   }
   internal.validateFinalEvaluation=finalEvaluationIssues;

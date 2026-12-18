@@ -57,6 +57,7 @@
       var missionOrder=source.misiones.map(function(mission){return String(mission.id);});
       var manifest={runtimeContractVersion:'1.0.0',requiredHandlers:requiredHandlers,missionCount:specs.length,missionOrder:missionOrder};
       if(manifest.missionCount!==missionOrder.length||specs.some(function(spec,index){return spec.missionId!==missionOrder[index];}))return result(false,[issue('EXECUTION_MANIFEST_INVALID','$.runtimeExecutionManifest','Manifest and specs are incoherent.')],specs,manifest,source.finalEvaluation,null);
+      if(Object.prototype.hasOwnProperty.call(source,'baseLayout')){var layoutModel=window.CRIOS_BASE_LAYOUT_MODEL;if(!layoutModel||typeof layoutModel.validateBaseLayout!=='function')return result(false,[issue('BASE_LAYOUT_INVALID','$.baseLayout','Base layout model is unavailable.')],specs,manifest,source.finalEvaluation,null);try{layoutModel.validateBaseLayout(source.baseLayout,missionOrder);}catch(error){return result(false,[issue('BASE_LAYOUT_INVALID','$.baseLayout',String(error&&error.message||error))],specs,manifest,source.finalEvaluation,null);}}
       source.misiones=source.misiones.map(function(mission){var copy=deepClone(mission);delete copy.missionSpec;return copy;});
       source.missionSpecs=deepClone(specs);
       source.runtimeExecutionManifest=deepClone(manifest);
