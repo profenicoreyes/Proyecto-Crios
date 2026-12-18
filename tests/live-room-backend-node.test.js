@@ -414,16 +414,27 @@ check(roomSheet.getLastRow() >= 4, 'multiple rooms stored independently');
   equal(busyReleases, 0, 'lockless heartbeat releases no lock');
   equal(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player').presence.lastSeenAt, now, 'lockless heartbeat records presence');
   equal(JSON.stringify(leerLiveRoomRemota(book, hbRoom).room), roomBefore, 'lockless heartbeat does not write the room');
-  // Join with the lock unavailable: appended with appendRow, room untouched within a minute.
-  global.LockService = { getScriptLock: () => ({ tryLock() { return false; }, waitLock() { throw new Error('join must not wait for the lock'); }, releaseLock() { busyReleases += 1; } }) };
-  const appendsBefore = appendRowCalls;
-  const lj = call(request('joinLiveRoom', 'req-hb-busy-join-2', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
-  check(lj.success, 'join succeeds without the lock');
-  check(appendRowCalls - appendsBefore >= 2, 'join appends presence and request rows with appendRow');
-  check(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2') !== null, 'lockless join stores the presence');
-  const dup = call(request('joinLiveRoom', 'req-hb-busy-join-3', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
-  equal(dup.error && dup.error.code, 'PARTICIPANT_CONFLICT', 'lockless join still rejects a registered participant');
+  // Join: reads happen before the lock; rows are appended only while holding it (v23 appended
+  // without the lock and two simultaneous joins overwrote the same row).
+  global.LockService = { getScriptLock: () => ({ tryLock() { return false; }, waitLock() { throw new Error('Lock timeout'); }, releaseLock() { busyReleases += 1; } }) };
+  const busyJoin = call(request('joinLiveRoom', 'req-hb-busy-join-2', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
+  equal(busyJoin.error && busyJoin.error.code, 'SERVER_ERROR', 'join without the lock is a busy error');
+  equal(busyJoin.error && busyJoin.error.retryable, true, 'busy join is retryable');
+  equal(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2'), null, 'busy join writes no presence');
+  equal(busyReleases, 0, 'busy join releases no lock');
+  let heldDuringAppend = [];
+  const sheetProto = Object.getPrototypeOf(book.getSheetByName('CRIOS_SALA_PRESENCIAS'));
+  const originalAppend = sheetProto.appendRow;
+  sheetProto.appendRow = function(values) { heldDuringAppend.push(lockHeld); return originalAppend.call(this, values); };
   global.LockService = originalLockService;
+  const lj = call(request('joinLiveRoom', 'req-hb-busy-join-2', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
+  sheetProto.appendRow = originalAppend;
+  check(lj.success, 'join succeeds with the lock');
+  check(heldDuringAppend.length >= 2 && heldDuringAppend.every(h => h > 0), 'join appends presence and request rows only while holding the lock');
+  equal(lockHeld, 0, 'join releases the lock');
+  check(leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2') !== null, 'join stores the presence');
+  const dup = call(request('joinLiveRoom', 'req-hb-busy-join-3', { roomId: hbRoom, participantId: 'hb-busy-player-2', capabilityToken: token('hb-busy-player-2') }));
+  equal(dup.error && dup.error.code, 'PARTICIPANT_CONFLICT', 'join still rejects a registered participant');
   // A duplicate row (two simultaneous retries) shows the participant only once in the roster.
   const presSheet = book.getSheetByName('CRIOS_SALA_PRESENCIAS');
   const original = leerPresenciaLiveRoomRemota(book, hbRoom, 'hb-busy-player-2');

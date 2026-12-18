@@ -522,6 +522,14 @@ function guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, 
   ]);
 }
 
+// Antes de soltar el candado, las escrituras pendientes se envían a la planilla para que la
+// próxima ejecución vea las filas nuevas y no escriba encima.
+function confirmarEscriturasLiveRoomRemota() {
+  try {
+    if (typeof SpreadsheetApp !== 'undefined' && SpreadsheetApp && typeof SpreadsheetApp.flush === 'function') SpreadsheetApp.flush();
+  } catch (errorFlush) {}
+}
+
 function cacheReplayLiveRoomRemota() {
   try {
     return typeof CacheService !== 'undefined' && CacheService ? CacheService.getScriptCache() : null;
@@ -660,11 +668,13 @@ function procesarCrearLiveRoomRemota(libro, solicitud, requestHash, preparado) {
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
 }
 
-// El ingreso se atiende sin el candado global (T2, 2026-12-17: con 25 alumnos entrando en
-// 30 s, 12 no pudieron ingresar porque cada ingreso esperaba ~5 s de turno). La presencia
-// se agrega con appendRow; sin candado no se marca la sala como vencida y solo se toca si
-// pasó más de un minuto desde su última actividad. Un reintento simultáneo del mismo alumno
-// podría dejar dos filas suyas: la lista de participantes las une.
+// Ingreso (T2, 2026-12-17). Las lecturas (sala, presencias, pedidos repetidos) se hacen sin
+// el candado global; el candado se toma solo para agregar las filas, ~1 s en vez de ~5 s.
+// v23 agregaba las filas sin candado y en la simulación de 50 alumnos dos ingresos
+// simultáneos escribieron la misma fila: un alumno quedó sin presencia. appendRow no es
+// seguro entre ejecuciones simultáneas. Sin candado no se marca la sala como vencida y solo
+// se toca si pasó más de un minuto. Un reintento simultáneo del mismo alumno podría dejar dos
+// filas suyas: la lista de participantes las une.
 function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   const replay = replayLiveRoomRemota(libro, solicitud, requestHash);
   if (replay) return replay;
@@ -682,14 +692,25 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
   }
 
   const presence = crearPresenciaSnapshotLiveRoomRemota(estado.room.roomId, solicitud.payload.participantId, 'player', nowIso);
-  agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
+  const data = {room: estado.room, presence: presence};
+  const bloqueo = LockService.getScriptLock();
+  try {
+    bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
+  } catch (errorTurno) {
+    return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, CRIOS_LIVE_ROOM_BUSY_MESSAGE, true);
+  }
+  try {
+    agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
+    guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
+    confirmarEscriturasLiveRoomRemota();
+  } finally {
+    bloqueo.releaseLock();
+  }
   const ultimaActividadMs = Date.parse(estado.room.lastActivityAt);
   if (!Number.isFinite(ultimaActividadMs) || Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS) {
     tocarRoomLiveRoomRemota(estado.room, nowIso);
     escribirLiveRoomRemota(libro, estado.room, estado.row);
   }
-  const data = {room: estado.room, presence: presence};
-  guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   return crearRespuestaLiveRoomRemota(solicitud, true, data);
 }
 
@@ -989,7 +1010,10 @@ function procesarSolicitudLiveRoomRemota(solicitud) {
     if (!bloqueoTomado) return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, CRIOS_LIVE_ROOM_BUSY_MESSAGE, true);
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, 'LiveRoom server failure.', true);
   } finally {
-    if (bloqueoTomado) bloqueo.releaseLock();
+    if (bloqueoTomado) {
+      confirmarEscriturasLiveRoomRemota();
+      bloqueo.releaseLock();
+    }
   }
 }
 
