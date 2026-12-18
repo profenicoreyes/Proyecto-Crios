@@ -693,6 +693,12 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
 
   const presence = crearPresenciaSnapshotLiveRoomRemota(estado.room.roomId, solicitud.payload.participantId, 'player', nowIso);
   const data = {room: estado.room, presence: presence};
+  // La hoja y los valores se preparan antes del candado: adentro solo queda appendRow y flush.
+  const hojaPresencias = obtenerHojaEscrituraLiveRoomRemota(libro, CRIOS_LIVE_ROOM_SHEETS.PRESENCES, CRIOS_LIVE_ROOM_HEADERS.PRESENCES);
+  const filaPresencia = [
+    presence.roomId, presence.participantId, presence.role, presence.joinedAt, presence.lastSeenAt,
+    hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken)
+  ].map(textoCeldaLiveRoomRemota);
   const bloqueo = LockService.getScriptLock();
   try {
     bloqueo.waitLock(CRIOS_LIVE_ROOM_LOCK_WAIT_MS);
@@ -700,12 +706,16 @@ function procesarJoinLiveRoomRemota(libro, solicitud, requestHash) {
     return crearRespuestaLiveRoomRemota(solicitud, false, null, CRIOS_LIVE_ROOM_ERROR_CODES.SERVER_ERROR, CRIOS_LIVE_ROOM_BUSY_MESSAGE, true);
   }
   try {
-    agregarPresenciaLiveRoomRemota(libro, presence, hashCapabilityLiveRoomRemota(solicitud.payload.capabilityToken));
-    guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
+    hojaPresencias.appendRow(filaPresencia);
     confirmarEscriturasLiveRoomRemota();
+    // La respuesta queda en caché antes de soltar el candado: un reintento la recibe tal cual.
+    guardarSolicitudCacheadaLiveRoomRemota(solicitud, requestHash, data);
   } finally {
     bloqueo.releaseLock();
   }
+  // Registro durable del pedido, fuera del candado: si dos se pisaran se perdería solo una
+  // fila del registro de pedidos; el reintento se responde igual desde la caché.
+  guardarSolicitudProcesadaLiveRoomRemota(libro, solicitud, requestHash, data);
   const ultimaActividadMs = Date.parse(estado.room.lastActivityAt);
   if (!Number.isFinite(ultimaActividadMs) || Date.parse(nowIso) - ultimaActividadMs >= CRIOS_LIVE_ROOM_HEARTBEAT_ROOM_TOUCH_MIN_MS) {
     tocarRoomLiveRoomRemota(estado.room, nowIso);

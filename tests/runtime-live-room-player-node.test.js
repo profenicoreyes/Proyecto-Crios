@@ -59,7 +59,7 @@ vm.runInContext(source, context, { filename: sourcePath });
 const api = windowStub.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
 
 check(Boolean(api), 'API exported');
-eq(api.version, '1.7.1', 'version');
+eq(api.version, '1.8.0', 'version');
 eq(api.heartbeatIntervalMs, 120000, 'heartbeat interval');
 eq(api.contextKey, 'crios-live-room-player-context-v1', 'context key');
 eq(api.expiredMessage, 'Esta sesión finalizó por inactividad.', 'expired message');
@@ -497,7 +497,7 @@ function createDeferred() {
       forgetCapability() { return true; }
     };
     const timer = makeTimer();
-    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> `player-retry-${++ids}`,setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,now:()=>5000,realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-retry',sleepImpl:ms=>{ sleeps.push(ms); return Promise.resolve(); }});
+    const controller = api.createPlayerController({client,storage:makeStorage(),participantIdFactory:()=> `player-retry-${++ids}`,setIntervalImpl:timer.set,clearIntervalImpl:timer.clear,now:()=>5000,realtimeTransportFactory:()=>({publishSignal(){return true;},destroy(){}}),realtimeEventIdFactory:()=> 'evt-retry',randomImpl:()=>0,sleepImpl:ms=>{ sleeps.push(ms); return Promise.resolve(); }});
     const result = await controller.start(launch);
     eq(result.status, 'ACTIVE', 'retryable get/join failures recover to ACTIVE');
     eq(JSON.stringify(calls.map(c => c[0])), JSON.stringify(['get','get','get','join','join']), 'get retried twice, join retried once');
@@ -505,7 +505,7 @@ function createDeferred() {
     eq(getOptions.length, 1, 'player issues one logical getLiveRoom');
     eq(joinOptions.length, 1, 'player issues one logical joinLiveRoom');
     eq(JSON.stringify(getOptions[0].retryDelaysMs), JSON.stringify([1000,2000,4000,8000]), 'getLiveRoom asks the client for retries');
-    eq(JSON.stringify(joinOptions[0].retryDelaysMs), JSON.stringify([1000,2000,4000,8000]), 'joinLiveRoom asks the client for retries');
+    eq(JSON.stringify(joinOptions[0].retryDelaysMs), JSON.stringify([1000,2000,4000,8000,12000,16000]), 'joinLiveRoom asks the client for longer retries');
     eq(calls[3][2], calls[4][2], 'join retry keeps the same participant');
     eq(ids, 1, 'a single participant identity is generated');
     eq(result.participantId, 'player-retry-1', 'active participant keeps its identity across retries');

@@ -2,7 +2,7 @@
 (function(){
   'use strict';
 
-  var VERSION = '1.7.1';
+  var VERSION = '1.8.0';
   var HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
   // Un latido de rutina no cambia quién está en la sala: solo se avisa a la consola si el
   // latido anterior falló o si pasó tanto tiempo que el alumno ya pudo figurar como desconectado.
@@ -13,6 +13,10 @@
   var EXPIRED_MESSAGE = 'Esta sesión finalizó por inactividad.';
   var REALTIME_SIGNAL_TYPE = 'presence-change';
   var START_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
+  // Ingreso: más reintentos (unos 45 s en total) y cada espera con hasta +50 % al azar, para que
+  // una clase que entra toda junta no reintente al mismo tiempo (T2, 2026-12-18: con 50 alumnos
+  // entrando en 30 s, 20 se quedaban afuera tras 4 reintentos).
+  var JOIN_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000, 12000, 16000]);
   var GAME_STATE_SIGNAL_TYPE = 'game-state-change';
   // Sala de espera: el aviso principal es la señal en tiempo real que publica la consola al
   // iniciar (en T1 los alumnos entraron 4 a 11 s después). La consulta periódica es el respaldo
@@ -211,6 +215,8 @@
     var gameStateStorage = opts.gameStateStorage;
     var onGameStateChange = typeof opts.onGameStateChange === 'function' ? opts.onGameStateChange : defaultGameStateChange;
     var startRetryDelaysMs = normalizedRetryDelays(opts.startRetryDelaysMs);
+    var joinRetryDelaysMs = Array.isArray(opts.joinRetryDelaysMs) ? normalizedRetryDelays(opts.joinRetryDelaysMs) : JOIN_RETRY_DELAYS_MS;
+    var randomImpl = typeof opts.randomImpl === 'function' ? opts.randomImpl : Math.random;
     var sleepImpl = typeof opts.sleepImpl === 'function' ? opts.sleepImpl : function(ms){ return new Promise(function(resolve){ window.setTimeout(resolve, ms); }); };
     var state = baseState(client && typeof client.available === 'function' && client.available() ? 'IDLE' : 'UNAVAILABLE');
     var timer = null;
@@ -626,6 +632,15 @@
       };
     }
 
+    function joinRetryOptions(lifecycleGeneration) {
+      var options = startRetryOptions(lifecycleGeneration);
+      options.retryDelaysMs = Object.freeze(joinRetryDelaysMs.map(function(delay){
+        var r = Number(randomImpl());
+        return delay + Math.floor(delay * 0.5 * (Number.isFinite(r) && r > 0 ? Math.min(r, 1) : 0));
+      }));
+      return options;
+    }
+
     function terminalError(error, fallbackCode, fallbackMessage) {
       var value = errorValue(error && error.code || fallbackCode, error && error.message || fallbackMessage);
       var expired = value.code === 'ROOM_EXPIRED';
@@ -694,7 +709,7 @@
       emit({status:'JOINING',busy:true,launch:launch,room:checked.data.room,participantId:participantId,lastError:null});
       // The client retries the exact same join request, so the backend replays it instead of
       // registering a second presence when an earlier attempt was applied but its response lost.
-      var joined = await client.joinLiveRoom(launch.roomId, participantId, startRetryOptions(lifecycleGeneration));
+      var joined = await client.joinLiveRoom(launch.roomId, participantId, joinRetryOptions(lifecycleGeneration));
       if (destroyed || lifecycleGeneration !== presenceRequestGeneration) return getState();
       if (!joined || joined.success !== true || !joined.data || !joined.data.room || !joined.data.presence) {
         return terminalError(joined && joined.error, 'LIVE_ROOM_JOIN_FAILED', 'No se pudo unir el jugador a la partida en vivo.');
