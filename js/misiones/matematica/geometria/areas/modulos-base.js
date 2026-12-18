@@ -1,0 +1,65 @@
+'use strict';
+
+// Misiones de los módulos nuevos de la base, para el banco de misiones de
+// Studio. Se escriben una sola vez en js/base/base-module-missions.js (formato
+// publicable) y acá se registran con generar() y contenido() equivalentes.
+(function registrarMisionesDeModulos(){
+  const fuente = typeof window !== 'undefined' ? window.CRIOS_BASE_MODULE_MISSIONS : null;
+  if (!fuente || typeof REGISTRO_MISIONES === 'undefined') return;
+
+  const OPERACIONES = {add: (a, b) => a + b, subtract: (a, b) => a - b, multiply: (a, b) => a * b, divide: (a, b) => a / b};
+  function evaluar(nodo, valores){
+    if (nodo.type === 'number') return nodo.value;
+    if (nodo.type === 'variable') return valores[nodo.name];
+    return OPERACIONES[nodo.type](evaluar(nodo.left, valores), evaluar(nodo.right, valores));
+  }
+  function completar(plantilla, valores){ return plantilla.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (m, nombre) => String(valores[nombre])); }
+  const ESTILOS = {primary: 'fill="none" stroke="#80e8ff" stroke-width="4"', accent: 'fill="none" stroke="#ffb62e" stroke-width="4"', danger: 'fill="none" stroke="#ff5b6b" stroke-width="4"', label: 'fill="#dff9ff" font-size="18" font-family="Arial" text-anchor="middle"', muted: 'fill="#9cb8c2" font-size="16" font-family="Arial" text-anchor="middle"'};
+  function dibujar(escena, valores){
+    const partes = escena.primitives.map((p) => {
+      const estilo = ESTILOS[p.role];
+      if (p.type === 'rect') return `<rect x="${p.x}" y="${p.y}" width="${p.width}" height="${p.height}" ${estilo}/>`;
+      if (p.type === 'circle') return `<circle cx="${p.cx}" cy="${p.cy}" r="${p.r}" ${estilo}/>`;
+      if (p.type === 'line') return `<line x1="${p.x1}" y1="${p.y1}" x2="${p.x2}" y2="${p.y2}" ${estilo}/>`;
+      if (p.type === 'polygon') return `<polygon points="${p.points.map((q) => q.x + ',' + q.y).join(' ')}" ${estilo}/>`;
+      if (p.type === 'text') return `<text x="${p.x}" y="${p.y}" ${estilo}>${completar(p.text, valores)}</text>`;
+      return '';
+    });
+    return `<svg viewBox="0 0 ${escena.width} ${escena.height}">${partes.join('')}</svg>`;
+  }
+
+  fuente.list().forEach((item) => {
+    const p = item.payload;
+    const m = p.metadata;
+    REGISTRO_MISIONES.registrar({
+      id: item.missionId,
+      numero: m.number,
+      titulo: m.title,
+      nombreCorto: m.shortTitle,
+      mapa: Object.freeze({titulo: m.map.title, subtitulo: m.map.subtitle, clase: m.map.styleToken}),
+      clasificacion: Object.freeze({materia: m.classification.subject, tema: m.classification.topic, subtema: m.classification.subtopic, nivel: m.classification.level, dificultad: m.classification.difficulty}),
+      curriculum: CRIOS_CURRICULUM.createMissionReference('anep-ebi-matematica-t5-g7-areas'),
+      narrativa: Object.freeze({ubicacion: m.narrative.location, objetivo: m.narrative.objective}),
+      tipoActividad: m.activity.type,
+      duracionEstimadaMinutos: m.activity.durationMinutes,
+      etiquetas: Object.freeze(m.activity.tags.slice()),
+      modulo: item.moduleId,
+      mensajeAria: p.presentation.ariaMessage,
+      ejemploProcedimiento: p.presentation.procedurePlaceholder,
+      generar(aleatorio, variante) {
+        const valores = {variant: variante};
+        p.generation.variables.forEach((x) => { valores[x.name] = elegirAlAzar(x.values, aleatorio); });
+        p.generation.constants.forEach((x) => { valores[x.name] = x.value; });
+        p.generation.derived.forEach((x) => { valores[x.name] = evaluar(x.expression, valores); });
+        valores.expected = evaluar(p.assessment.answerExpression, valores);
+        valores.required = p.assessment.operands.map((n) => valores[n]);
+        valores.alternatives = p.assessment.alternativeOperands.map((set) => set.map((n) => valores[n]));
+        valores.hint = p.presentation.hint;
+        return valores;
+      },
+      contenido(d) {
+        return {text: completar(p.presentation.statement, d), question: p.presentation.question, svg: dibujar(p.presentation.scene, d)};
+      }
+    });
+  });
+})();

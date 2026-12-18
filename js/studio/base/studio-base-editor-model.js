@@ -77,7 +77,7 @@
     if (!ids.length) return null;
     var layout = {schemaVersion: SCHEMA_VERSION, modules: []};
     ids.forEach(function(id){
-      var legacy = catalog.findByLegacyMissionId ? catalog.findByLegacyMissionId(id) : null;
+      var legacy = catalog.findByMissionId ? catalog.findByMissionId(id) : (catalog.findByLegacyMissionId ? catalog.findByLegacyMissionId(id) : null);
       var taken = legacy && layout.modules.some(function(m){ return m.moduleId === legacy.moduleId; });
       var module = legacy && !taken ? legacy : unusedCatalogModules(layout, catalog)[0];
       if (!module) {

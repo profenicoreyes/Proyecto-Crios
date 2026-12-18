@@ -65,5 +65,20 @@
     return CATALOG.find((item) => item.legacyMissionId === missionId) || null;
   }
 
-  window.CRIOS_BASE_MODULE_CATALOG = Object.freeze({VERSION, list, get, findByLegacyMissionId});
+  // Missions written for the new modules (js/base/base-module-missions.js).
+  const STARTER_MISSIONS = Object.freeze({
+    comunicaciones: 'comms', enfermeria: 'infirmary', laboratorio: 'lab', meteorologia: 'weather',
+    combustible: 'fuel', cocina: 'kitchen', taller: 'workshop', dormitorios: 'dorms'
+  });
+
+  // The module a mission belongs to by default: the original four by their
+  // legacy id, the new ones by their starter mission.
+  function findByMissionId(missionId) {
+    const legacy = findByLegacyMissionId(missionId);
+    if (legacy) return legacy;
+    const moduleId = Object.keys(STARTER_MISSIONS).find((id) => STARTER_MISSIONS[id] === missionId);
+    return moduleId ? get(moduleId) : null;
+  }
+
+  window.CRIOS_BASE_MODULE_CATALOG = Object.freeze({VERSION, list, get, findByLegacyMissionId, findByMissionId, starterMissions: STARTER_MISSIONS});
 })();

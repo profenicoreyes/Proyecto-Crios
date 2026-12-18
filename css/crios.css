@@ -93,6 +93,10 @@
   .module .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--danger);margin-right:7px}
   .module.done .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
   .m-energy{left:10%;top:18%}.m-green{right:10%;top:18%}.m-ice{left:11%;bottom:17%}.m-hangar{right:10%;bottom:17%}
+  /* Módulos nuevos de la base: anillo exterior del mapa */
+  .m-fuel{left:22%;top:3%}.m-comms{left:40%;top:3%}.m-kitchen{right:22%;top:3%}
+  .m-lab{left:1%;top:44%}.m-meteo{right:1%;top:44%}
+  .m-workshop{left:22%;bottom:3%}.m-med{left:40%;bottom:3%}.m-dorms{right:22%;bottom:3%}
   .core{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:165px;height:165px;border-radius:50%;
     display:grid;place-items:center;text-align:center;border:1px solid rgba(120,221,255,.25);
     background:radial-gradient(circle,rgba(51,207,255,.18),rgba(6,20,31,.88) 65%);font-weight:900}
