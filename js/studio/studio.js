@@ -764,7 +764,8 @@
       publication: studioPublicationApi,
       persistence: studioPersistenceApi,
       runtimeLaunch: studioRuntimeLaunchApi,
-      missionSpecs: studioMissionSpecsApi
+      missionSpecs: studioMissionSpecsApi,
+      refresh: function(){ render(missions, campaigns, taxonomy); }
     }));
 
     try { delete window.CRIOS_STUDIO_PUBLICATION_ADAPTER; } catch (ignoreA) {}

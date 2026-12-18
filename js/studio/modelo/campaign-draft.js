@@ -194,6 +194,23 @@
     return { ok: true };
   }
 
+  // Reemplaza el borrador por uno guardado (Mis campañas). Conserva su id
+  // para que publicar de nuevo siga siendo la misma campaña.
+  function cargarBorrador(guardado) {
+    if (!guardado || typeof guardado !== 'object' || Array.isArray(guardado)) return { ok: false, motivo: 'invalido' };
+    if (typeof guardado.id !== 'string' || !guardado.id.trim() || !Array.isArray(guardado.misiones)) return { ok: false, motivo: 'invalido' };
+    var siguiente = Object.assign(safeClone(defaultDraft), safeClone(guardado));
+    siguiente.misiones = siguiente.misiones.filter(function(item){ return item && item.id !== undefined && item.id !== null; });
+    _draft = siguiente;
+    return { ok: true };
+  }
+
+  // Nuevo borrador vacío, con id nuevo.
+  function nuevoBorrador() {
+    _draft = createDraft();
+    return { ok: true };
+  }
+
   // Backwards-compatible aliases (English names kept)
   function getCampaign() { return obtenerCampana(); }
   function getMissions() { return obtenerMisiones(); }
@@ -219,6 +236,8 @@
     establecerEvaluacionFinal,
     obtenerEvaluacionFinal,
     configurarCatalogoSpecs,
+    cargarBorrador,
+    nuevoBorrador,
 
     // compatibility
     getCampaign,

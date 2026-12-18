@@ -34,6 +34,10 @@ function doPost(e) {
     return responder(procesarSolicitudLiveRoomRemota(datos.liveRoomRequest));
   }
 
+  if (typeof esEnvelopePostDocente === 'function' && esEnvelopePostDocente(datos)) {
+    return responder(procesarSolicitudDocente(datos.teacherRequest));
+  }
+
   if (typeof esEnvelopePostPublicacionRemota === 'function' && esEnvelopePostPublicacionRemota(datos)) {
     return responder(procesarSolicitudPublicacionRemota(datos.request, {}));
   }

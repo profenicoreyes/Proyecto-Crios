@@ -7,13 +7,17 @@
   <link rel="stylesheet" href="../css/crios.css">
   <link rel="stylesheet" href="../css/studio.css">
   <link rel="stylesheet" href="../css/studio-publication.css?v=20260802a3001">
+  <link rel="stylesheet" href="../css/teacher-auth.css">
 </head>
 <body>
   <div class="app">
     <header class="studio-header panel">
       <h1>CRIOS Studio</h1>
       <p class="small">Entorno docente — Modo vista previa y gestión (fase 1)</p>
+      <div class="studio-header__auth" data-crios-teacher-auth></div>
     </header>
+
+    <section id="myCampaigns" class="panel studio-my-campaigns" aria-live="polite"></section>
 
     <main class="studio-grid">
       <section id="missionBank" class="panel">
@@ -93,5 +97,10 @@
   <script src="../js/studio/missions/studio-mission-spec-controller.js"></script>
   <script src="../js/studio/studio.js?v=20260812a3003b7c2"></script>
   <script src="../js/studio/live-room/studio-live-room-host.js?v=20261216t1"></script>
+  <script src="../js/auth/teacher-auth.js"></script>
+  <script src="../js/auth/teacher-auth-bootstrap.js"></script>
+  <script src="../js/auth/teacher-data-client.js"></script>
+  <script src="../js/studio/teacher/studio-my-campaigns.js"></script>
+  <script src="../js/studio/teacher/studio-teacher-bootstrap.js"></script>
 </body>
 </html>
