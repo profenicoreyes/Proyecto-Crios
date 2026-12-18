@@ -101,7 +101,8 @@ const RUNTIME_LAYOUT = Object.freeze([
     'js/runtime/live-room/runtime-live-room-game-state-coordinator.js',
     'js/runtime/live-room/runtime-live-room-player.js',
     'js/base/base-module-catalog.js',
-    'js/runtime/live-room/runtime-live-room-identity.js'
+    'js/runtime/live-room/runtime-live-room-identity.js',
+    'js/runtime/live-room/runtime-live-room-module-view.js'
   ]}
 ]);
 

@@ -1637,6 +1637,15 @@ function applyPreparedPublishedCampaign(prepared){
   missionData={};
   hintRegistered={};
   missionOpenedAt={};
+  publishRuntimeBaseSource(metadata);
+}
+
+// The live-room module view reads which missions belong to each module and zone.
+function publishRuntimeBaseSource(metadata){
+  const titles={};
+  misionesActivas.forEach(m=>{if(m&&m.id)titles[m.id]=String(m.titulo||m.nombreCorto||m.id)});
+  window.CRIOS_RUNTIME_BASE_SOURCE=Object.freeze({missionOrder:missionIds.slice(),baseLayout:metadata&&metadata.baseLayout||null,titles});
+  try{document.dispatchEvent(new CustomEvent('crios-runtime-base-source'))}catch(error){}
 }
 
 function selectRuntimePublicationReaders(){

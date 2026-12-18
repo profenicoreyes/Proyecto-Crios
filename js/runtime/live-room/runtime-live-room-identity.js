@@ -247,7 +247,10 @@
         groupsClient: groupsClient,
         participantId: ps.participantId,
         catalog: window.CRIOS_BASE_MODULE_CATALOG || null,
-        onChange: function(state){ if (render) render(state); }
+        onChange: function(state){
+          if (render) render(state);
+          try { document.dispatchEvent(new CustomEvent('crios-live-room-identity', {detail: state})); } catch (ignore) {}
+        }
       });
       render = mount(controller);
       window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY_CONTROLLER = controller;
