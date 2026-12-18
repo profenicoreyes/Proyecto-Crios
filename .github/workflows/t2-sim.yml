@@ -1,0 +1,33 @@
+# Corre la simulación T2 (25 alumnos) desde los servidores de GitHub para comparar con la red de casa.
+# Solo se ejecuta al hacer push a la rama t2-sim; los resultados se guardan en la misma rama.
+name: T2 simulacion de clase
+on:
+  push:
+    branches: [t2-sim]
+    paths: [.github/t2-trigger]
+permissions:
+  contents: write
+jobs:
+  sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Simulación con medición de red
+        run: |
+          OUT=t2-results/github-$(date -u +%Y%m%dT%H%M)
+          mkdir -p "$OUT"
+          node tools/CRIOS-T2-netwatch.mjs --minutes 15 --out "$OUT/netwatch.jsonl" &
+          node tools/CRIOS-T2-class-sim.mjs --players 25 --minutes 12 --join-window 30 --out "$OUT" > "$OUT/run.log" 2>&1 || true
+          wait || true
+          curl -s https://ifconfig.me > "$OUT/ip.txt" || true
+      - name: Guardar resultados en la rama
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add t2-results
+          git commit -m "t2: resultados desde GitHub" || exit 0
+          git push
