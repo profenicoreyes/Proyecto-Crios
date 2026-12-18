@@ -1,0 +1,65 @@
+RUN t2-2026-12-18T0227 players=25 minutes=12 joinWindow=30s calls=444
+ALL ok=411 p50=7719 p95=27715 max=29850 notOk=33
+  createLiveRoom           n=   1 ok=   1 p50=7951 p95=7951 max=7951 {}
+  joinLiveRoom             n=  25 ok=  25 p50=16720 p95=21155 max=21482 {}
+  getLiveRoom              n=  25 ok=  25 p50=5808 p95=9746 max=11511 {}
+  guardarResultados        n=  61 ok=  52 p50=27516 p95=29786 max=29850 {"transport:AbortError":9}
+  getLiveRoomRoster        n=  17 ok=  17 p50=6996 p95=14129 max=14129 {}
+  getLiveRoomGameState     n= 184 ok= 170 p50=6939 p95=10090 max=14898 {"error:PARTICIPANT_UNAVAILABLE":14}
+  startLiveRoom            n=   1 ok=   1 p50=16464 p95=16464 max=16464 {}
+  heartbeatLiveRoom        n= 130 ok= 120 p50=7852 p95=12381 max=17474 {"error:PARTICIPANT_UNAVAILABLE":9,"transport:AbortError":1}
+calls/min {"0":75,"1":5,"2":53,"3":3,"4":48,"5":31,"6":53,"7":29,"8":36,"9":39,"10":12,"11":58,"12":2}
+
+EVENTS
+8s room created 197781f1-a2bc-4272-a9b6-d48c9684a0b6
+19s p07 joined
+20s p21 joined
+21s p19 joined
+22s p03 joined
+32s p09 joined
+33s p16 joined
+33s p22 joined
+34s p05 joined
+34s p01 joined
+36s p25 joined
+39s p15 joined
+39s p11 joined
+39s p17 joined
+43s p23 joined
+45s p12 joined
+47s p18 joined
+48s p24 joined
+49s p20 joined
+52s p04 joined
+54s p13 joined
+54s p02 joined
+54s p14 joined
+55s p10 joined
+57s p06 joined
+57s p08 joined
+91s startLiveRoom press 1 ok
+91s p05 released after waiting 24s
+92s p10 released after waiting 4s
+92s p14 released after waiting 6s
+92s p07 released after waiting 40s
+92s p20 released after waiting 8s
+92s p22 released after waiting 25s
+92s p17 released after waiting 18s
+92s p09 released after waiting 26s
+92s p08 released after waiting 1s
+92s p23 released after waiting 15s
+92s p11 released after waiting 19s
+92s p03 released after waiting 36s
+92s p18 released after waiting 6s
+92s p24 released after waiting 8s
+92s p04 released after waiting 6s
+92s p21 released after waiting 41s
+92s p13 released after waiting 4s
+92s p16 released after waiting 26s
+92s p12 released after waiting 5s
+92s p25 released after waiting 19s
+92s p15 released after waiting 19s
+92s p19 released after waiting 38s
+92s p01 released after waiting 26s
+92s p06 released after waiting 2s
+92s p02 released after waiting 3s
