@@ -6,7 +6,7 @@
     return document.getElementById(id);
   }
 
-  let searchQuery = '';
+  let bankCriteria = { query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' };
 
   function normalizeText(value) {
     return String(value || '')
@@ -15,15 +15,62 @@
       .toLowerCase();
   }
 
+  function bankTaxonomy(options) {
+    if (options && options.taxonomy) return options.taxonomy;
+    const adapter = window.CRIOS_STUDIO_ADAPTER;
+    return adapter && typeof adapter.getTaxonomy === 'function' ? adapter.getTaxonomy() : null;
+  }
+
+  const FILTER_LABELS = {
+    materia: ['Asignatura', 'Todas las asignaturas'],
+    tema: ['Tema', 'Todos los temas'],
+    subtema: ['Contenido', 'Todos los contenidos'],
+    nivel: ['Dificultad', 'Todas las dificultades'],
+    grado: ['Grado', 'Todos los grados']
+  };
+
+  function buildFilterSelect(facet, choices, value, onChange) {
+    const wrap = document.createElement('label');
+    wrap.className = 'mission-filter';
+    const caption = document.createElement('span');
+    caption.textContent = FILTER_LABELS[facet][0];
+    const select = document.createElement('select');
+    select.id = 'mission-filter-' + facet;
+    select.dataset.facet = facet;
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = FILTER_LABELS[facet][1];
+    select.appendChild(all);
+    choices.forEach(choice => {
+      const option = document.createElement('option');
+      option.value = choice.id;
+      option.textContent = choice.label + ' (' + choice.count + ')';
+      if (!choice.count && choice.id !== value) option.disabled = true;
+      select.appendChild(option);
+    });
+    select.value = value || '';
+    select.disabled = !choices.length;
+    select.addEventListener('change', event => onChange(facet, event.target.value));
+    wrap.appendChild(caption);
+    wrap.appendChild(select);
+    return wrap;
+  }
+
   function renderMissionBank(options) {
     const target = el('missionBankContent');
     if (!target) return;
+    const active = document.activeElement;
+    const keepSearchFocus = active && active.id === 'mission-search-input';
+    const caret = keepSearchFocus ? active.selectionStart : null;
     target.innerHTML = '';
 
     const missions = Array.isArray(options.missions) ? options.missions : [];
     const isInDraft = typeof options.isInDraft === 'function' ? options.isInDraft : () => false;
     const getCampaignLabel = typeof options.getCampaignLabel === 'function' ? options.getCampaignLabel : () => 'Sin categoría';
     const onAdd = typeof options.onAdd === 'function' ? options.onAdd : () => {};
+    const taxonomy = bankTaxonomy(options);
+    const filterApi = window.CRIOS_MISSION_BANK_FILTER || null;
+    if (filterApi) bankCriteria = filterApi.normalizeCriteria(bankCriteria, missions, taxonomy);
 
     const searchContainer = document.createElement('div');
     searchContainer.className = 'mission-search';
@@ -37,29 +84,64 @@
     const searchInput = document.createElement('input');
     searchInput.id = searchInputId;
     searchInput.type = 'search';
-    searchInput.placeholder = 'Buscar por nombre...';
-    searchInput.value = searchQuery;
+    searchInput.placeholder = filterApi ? 'Buscar por nombre, figura o tema...' : 'Buscar por nombre...';
+    searchInput.value = bankCriteria.query;
     searchInput.autocomplete = 'off';
     searchInput.addEventListener('input', event => {
-      searchQuery = event.target.value;
+      bankCriteria = Object.assign({}, bankCriteria, { query: event.target.value });
       renderMissionBank(options);
     });
 
     searchContainer.appendChild(searchLabel);
     searchContainer.appendChild(searchInput);
-    target.appendChild(searchContainer);
 
-    const filteredMissions = missions
+    if (filterApi) {
+      const choices = filterApi.options(missions, taxonomy, bankCriteria);
+      const filters = document.createElement('div');
+      filters.className = 'mission-filters';
+      const onFilter = (facet, value) => {
+        const next = Object.assign({}, bankCriteria, { [facet]: value });
+        if (facet === 'materia') { next.tema = ''; next.subtema = ''; }
+        if (facet === 'tema') next.subtema = '';
+        bankCriteria = next;
+        renderMissionBank(options);
+      };
+      filterApi.facets.forEach(facet => {
+        if ((facet === 'tema' && !bankCriteria.materia) || (facet === 'subtema' && !bankCriteria.tema)) return;
+        filters.appendChild(buildFilterSelect(facet, choices[facet] || [], bankCriteria[facet], onFilter));
+      });
+      if (filterApi.hasActiveCriteria(bankCriteria)) {
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'btn studio-btn mission-filters-clear';
+        clear.textContent = 'Limpiar filtros';
+        clear.addEventListener('click', () => {
+          bankCriteria = { query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' };
+          renderMissionBank(options);
+        });
+        filters.appendChild(clear);
+      }
+      searchContainer.appendChild(filters);
+    }
+    target.appendChild(searchContainer);
+    if (keepSearchFocus) {
+      searchInput.focus();
+      if (caret != null) searchInput.setSelectionRange(caret, caret);
+    }
+
+    const sorted = missions
       .slice()
       .sort((a, b) => {
         const nameA = normalizeText(a.nombreCorto || a.titulo || a.id || '');
         const nameB = normalizeText(b.nombreCorto || b.titulo || b.id || '');
         return nameA.localeCompare(nameB, undefined, { numeric: true });
-      })
-      .filter(m => {
-        if (!searchQuery) return true;
+      });
+    const filteredMissions = filterApi
+      ? filterApi.filter(sorted, taxonomy, bankCriteria)
+      : sorted.filter(m => {
+        if (!bankCriteria.query) return true;
         const name = normalizeText(m.nombreCorto || m.titulo || m.id || '');
-        return name.indexOf(normalizeText(searchQuery)) !== -1;
+        return name.indexOf(normalizeText(bankCriteria.query)) !== -1;
       });
 
     const bankSection = document.getElementById('missionBank');
@@ -70,7 +152,7 @@
 
     if (!filteredMissions.length) {
       const empty = document.createElement('p');
-      empty.textContent = 'No se encontraron misiones.';
+      empty.textContent = 'No se encontraron misiones con esos filtros.';
       target.appendChild(empty);
       return;
     }
@@ -93,10 +175,27 @@
       badge.className = 'mission-badge';
       badge.textContent = getCampaignLabel(mission.id);
 
+      const info = filterApi ? filterApi.describe(mission, taxonomy) : null;
       const metrics = document.createElement('div');
       metrics.className = 'mission-meta-line';
-      metrics.textContent = 'Dificultad de misión ' + String(mission.dificultadNivel || 0) + '/6 · ' +
+      metrics.textContent = 'Dificultad de misión ' + String(mission.dificultadNivel || 0) + '/6' +
+        (info ? ' (' + info.nivel.label + ')' : '') + ' · ' +
         String(mission.duracionMinutos || 0) + ' min';
+
+      const category = document.createElement('div');
+      category.className = 'mission-category-line';
+      if (info) {
+        [info.materia.label, info.tema.label, info.subtema.label].forEach(text => {
+          const chip = document.createElement('span');
+          chip.className = 'mission-category-chip';
+          chip.textContent = text;
+          category.appendChild(chip);
+        });
+        const level = document.createElement('span');
+        level.className = 'mission-category-chip mission-level-' + info.nivel.id;
+        level.textContent = info.nivel.label;
+        category.appendChild(level);
+      }
 
       const curriculum = document.createElement('div');
       curriculum.className = 'mission-curriculum-line';
@@ -104,6 +203,7 @@
 
       content.appendChild(title);
       content.appendChild(badge);
+      if (info) content.appendChild(category);
       content.appendChild(metrics);
       content.appendChild(curriculum);
 

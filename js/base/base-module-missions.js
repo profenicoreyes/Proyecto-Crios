@@ -41,7 +41,7 @@
 
   var MISSIONS = [
     mission('comms', 'comunicaciones',
-      metadata('05', 'Comunicaciones', 'Comunicaciones', 'Antenas', 'm-comms', 'Comunicaciones', 'Calcular la superficie útil de la plataforma de antenas.', 3, 15, ['areas', 'trapecio', 'circulo', 'sustraccion-de-areas']),
+      metadata('05', 'Comunicaciones', 'Comunicaciones', 'Antenas', 'm-comms', 'Comunicaciones', 'Calcular la superficie útil de la plataforma de antenas.', 4, 15, ['areas', 'trapecio', 'circulo', 'sustraccion-de-areas']),
       gen({big: [18, 20, 22, 24], small: [10, 12, 14], height: [8, 10, 12], diam: [4, 6]}, PI, [{name: 'rad', expression: div(v('diam'), number(2))}]),
       assess(sub(div(mul(add(v('big'), v('small')), v('height')), number(2)), mul(v('pi'), mul(v('rad'), v('rad')))), ['big', 'small', 'height', 'pi', 'diam'], [['big', 'small', 'height', 'pi', 'rad', 'rad']]),
       present('Sin la superficie útil no puedo ubicar las antenas nuevas.',
@@ -52,7 +52,7 @@
         [poly('primary', [[110, 340], [590, 340], [480, 110], [220, 110]]), circle('accent', 350, 240, 40), label('label', 350, 380, 'base mayor: {big} m'), label('label', 350, 90, 'base menor: {small} m'), label('label', 640, 230, '{height} m'), label('label', 350, 300, '{diam} m')])),
 
     mission('infirmary', 'enfermeria',
-      metadata('06', 'Enfermería', 'Enfermería', 'Sala médica', 'm-med', 'Enfermería', 'Calcular el piso libre de la sala médica.', 2, 12, ['areas', 'rectangulo', 'multiplicacion', 'sustraccion-de-areas']),
+      metadata('06', 'Enfermería', 'Enfermería', 'Sala médica', 'm-med', 'Enfermería', 'Calcular el piso libre de la sala médica.', 1, 10, ['areas', 'rectangulo', 'multiplicacion', 'sustraccion-de-areas']),
       gen({width: [10, 12, 14], length: [8, 9, 10], beds: [2, 3, 4], bedW: [1, 2], bedL: [2, 3]}),
       assess(sub(mul(v('width'), v('length')), mul(v('beds'), mul(v('bedW'), v('bedL')))), ['width', 'length', 'beds', 'bedW', 'bedL']),
       present('Necesito saber cuánto piso queda libre para mover las camillas.',
@@ -118,7 +118,7 @@
         [poly('primary', [[350, 80], [500, 215], [350, 350], [200, 215]]), line('accent', 350, 80, 350, 350), line('accent', 200, 215, 500, 215), label('label', 380, 150, '{bigD} m'), label('label', 270, 200, '{smallD} m'), label('muted', 350, 395, '{pieces} piezas iguales')])),
 
     mission('dorms', 'dormitorios',
-      metadata('12', 'Dormitorios', 'Dormitorios', 'Descanso', 'm-dorms', 'Dormitorios', 'Calcular la superficie que hay que calefaccionar en los dormitorios.', 2, 12, ['areas', 'rectangulo', 'figura-compuesta', 'suma-de-areas']),
+      metadata('12', 'Dormitorios', 'Dormitorios', 'Descanso', 'm-dorms', 'Dormitorios', 'Calcular la superficie que hay que calefaccionar en los dormitorios.', 1, 10, ['areas', 'rectangulo', 'figura-compuesta', 'suma-de-areas']),
       gen({rooms: [2, 3, 4], roomW: [3, 4], roomL: [4, 5], hallW: [2], hallL: [10, 12, 14]}),
       assess(add(mul(v('rooms'), mul(v('roomW'), v('roomL'))), mul(v('hallW'), v('hallL'))), ['rooms', 'roomW', 'roomL', 'hallW', 'hallL']),
       present('Antes de la noche polar tengo que calefaccionar los dormitorios.',

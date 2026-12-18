@@ -1,0 +1,154 @@
+/* CRIOS Studio — clasificación y filtros del banco de ejercicios */
+(function(root){
+  'use strict';
+
+  var FACETS = ['materia', 'tema', 'subtema', 'nivel', 'grado'];
+
+  function normalizeText(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  function difficultyOf(mission) {
+    var value = Number(mission && (mission.dificultadNivel != null ? mission.dificultadNivel : mission.clasificacion && mission.clasificacion.dificultad));
+    if (!Number.isFinite(value) || value <= 0) return 1;
+    return Math.max(1, Math.min(6, Math.round(value)));
+  }
+
+  function levelOf(taxonomy, difficulty) {
+    var levels = taxonomy && taxonomy.niveles ? taxonomy.niveles : {};
+    var ids = Object.keys(levels);
+    for (var i = 0; i < ids.length; i += 1) {
+      var level = levels[ids[i]];
+      if (difficulty >= level.desde && difficulty <= level.hasta) return { id: ids[i], label: level.etiqueta };
+    }
+    return { id: 'sin-nivel', label: 'Sin nivel' };
+  }
+
+  function describe(mission, taxonomy) {
+    var c = (mission && mission.clasificacion) || {};
+    var subjects = (taxonomy && taxonomy.materias) || {};
+    var subject = subjects[c.materia];
+    var topic = subject && subject.temas ? subject.temas[c.tema] : null;
+    var subtopic = topic && topic.subtemas ? topic.subtemas[c.subtema] : null;
+    var difficulty = difficultyOf(mission);
+    var grades = mission && mission.curriculum && Array.isArray(mission.curriculum.gradosSugeridos)
+      ? mission.curriculum.gradosSugeridos.map(Number).filter(Number.isFinite)
+      : [];
+    return {
+      materia: { id: String(c.materia || 'sin-materia'), label: subject ? subject.etiqueta : String(c.materia || 'Sin asignatura') },
+      tema: { id: String(c.tema || 'sin-tema'), label: topic ? topic.etiqueta : String(c.tema || 'Sin tema') },
+      subtema: { id: String(c.subtema || 'sin-subtema'), label: subtopic ? subtopic.etiqueta : String(c.subtema || 'Sin contenido') },
+      dificultad: difficulty,
+      nivel: levelOf(taxonomy, difficulty),
+      grados: grades,
+      etiquetas: Array.isArray(mission && mission.etiquetas) ? mission.etiquetas.slice() : []
+    };
+  }
+
+  function matchesFacet(info, facet, value) {
+    if (!value) return true;
+    if (facet === 'grado') return info.grados.indexOf(Number(value)) !== -1;
+    return info[facet].id === value;
+  }
+
+  function matchesQuery(mission, info, query) {
+    var q = normalizeText(query);
+    if (!q) return true;
+    var haystack = [
+      mission.nombreCorto, mission.titulo, mission.id,
+      info.materia.label, info.tema.label, info.subtema.label, info.nivel.label
+    ].concat(info.etiquetas.map(function(tag){ return String(tag).replace(/-/g, ' '); }));
+    return normalizeText(haystack.join(' ')).indexOf(q) !== -1;
+  }
+
+  function matches(mission, info, criteria, skipFacet) {
+    var c = criteria || {};
+    for (var i = 0; i < FACETS.length; i += 1) {
+      if (FACETS[i] !== skipFacet && !matchesFacet(info, FACETS[i], c[FACETS[i]])) return false;
+    }
+    return matchesQuery(mission, info, c.query);
+  }
+
+  // Quita filtros que ya no tienen sentido: un tema de otra asignatura, etc.
+  function normalizeCriteria(criteria, missions, taxonomy) {
+    var c = Object.assign({ query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' }, criteria || {});
+    var subjects = (taxonomy && taxonomy.materias) || {};
+    var subject = c.materia ? subjects[c.materia] : null;
+    if (c.materia && subject && c.tema && !(subject.temas && subject.temas[c.tema])) { c.tema = ''; c.subtema = ''; }
+    var topic = subject && c.tema && subject.temas ? subject.temas[c.tema] : null;
+    if (!c.tema) c.subtema = '';
+    if (topic && c.subtema && !(topic.subtemas && topic.subtemas[c.subtema])) c.subtema = '';
+    return c;
+  }
+
+  function filter(missions, taxonomy, criteria) {
+    var list = Array.isArray(missions) ? missions : [];
+    var c = normalizeCriteria(criteria, list, taxonomy);
+    return list.filter(function(mission){ return matches(mission, describe(mission, taxonomy), c, null); });
+  }
+
+  function countBy(missions, taxonomy, criteria, facet) {
+    var counts = {};
+    var labels = {};
+    missions.forEach(function(mission){
+      var info = describe(mission, taxonomy);
+      if (!matches(mission, info, criteria, facet)) return;
+      var entries = facet === 'grado'
+        ? info.grados.map(function(g){ return { id: String(g), label: g + '.º grado' }; })
+        : [info[facet]];
+      entries.forEach(function(entry){
+        counts[entry.id] = (counts[entry.id] || 0) + 1;
+        labels[entry.id] = entry.label;
+      });
+    });
+    return { counts: counts, labels: labels };
+  }
+
+  // Opciones de cada filtro con la cantidad de ejercicios que quedarían.
+  // Las asignaturas y niveles salen de la taxonomía (aunque tengan 0);
+  // temas y contenidos se muestran según la asignatura y el tema elegidos.
+  function facets(missions, taxonomy, criteria) {
+    var list = Array.isArray(missions) ? missions : [];
+    var c = normalizeCriteria(criteria, list, taxonomy);
+    var subjects = (taxonomy && taxonomy.materias) || {};
+    var levels = (taxonomy && taxonomy.niveles) || {};
+    var result = {};
+
+    function build(facet, catalog) {
+      var counted = countBy(list, taxonomy, c, facet);
+      var ids = Object.keys(catalog || {});
+      Object.keys(counted.counts).forEach(function(id){ if (ids.indexOf(id) === -1) ids.push(id); });
+      return ids.map(function(id){
+        var label = catalog && catalog[id] ? catalog[id].etiqueta : counted.labels[id];
+        return { id: id, label: label, count: counted.counts[id] || 0 };
+      });
+    }
+
+    result.materia = build('materia', subjects);
+    var subject = c.materia ? subjects[c.materia] : null;
+    result.tema = c.materia ? build('tema', subject ? subject.temas : null) : [];
+    var topic = subject && c.tema && subject.temas ? subject.temas[c.tema] : null;
+    result.subtema = c.tema ? build('subtema', topic ? topic.subtemas : null) : [];
+    result.nivel = build('nivel', levels);
+    result.grado = build('grado', null).sort(function(a, b){ return Number(a.id) - Number(b.id); });
+    return result;
+  }
+
+  function hasActiveCriteria(criteria) {
+    var c = criteria || {};
+    return Boolean(normalizeText(c.query)) || FACETS.some(function(f){ return Boolean(c[f]); });
+  }
+
+  root.CRIOS_MISSION_BANK_FILTER = Object.freeze({
+    facets: FACETS.slice(),
+    describe: describe,
+    filter: filter,
+    options: facets,
+    normalizeCriteria: normalizeCriteria,
+    hasActiveCriteria: hasActiveCriteria
+  });
+})(typeof window !== 'undefined' ? window : this);
