@@ -4232,6 +4232,318 @@ applyUrlFlags();
 })();
 
 ;
+/* ---- js/runtime/missions/penguin-colonies-handler.js ---- */
+/* CRIOS Runtime Missions - minijuego "Pingüinos a la colonia"
+ *
+ * Los pingüinos llegan deslizándose por el hielo, cada uno con una palabra o un
+ * dato, y el estudiante los manda a la colonia que corresponde antes de que se
+ * pasen. Cada variante recibe una tanda distinta de pingüinos (sorteada con la
+ * semilla). La respuesta esperada es la cantidad de pingüinos de la tanda: se
+ * entrega sola cuando el estudiante los ubica a todos sin pasarse de errores.
+ */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal || typeof internal.validatePublishedMissionSpec !== 'function') throw new Error('Published mission spec module must load first.');
+  var C = internal.constants;
+  var E = C.errorCodes;
+  var HANDLER_ID = 'crios.game.penguin-colonies';
+  var HANDLER_VERSION = '1.0.0';
+  var ACTIVITY = 'minijuego-clasificar';
+
+  function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function finite(value) { return typeof value === 'number' && Number.isFinite(value); }
+  function plainText(value, max) { return nonEmpty(value) && value.length <= (max || C.limits.TEMPLATE_MAX_LENGTH) && !/[<>{}]/.test(value); }
+
+  function validateMetadata(value, issues) {
+    if (!internal.exactKeys(value, ['activity', 'classification', 'map', 'narrative', 'number', 'shortTitle', 'title'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.metadata', 'metadata keys are invalid.'); return; }
+    ['number', 'shortTitle', 'title'].forEach(function(key){ if (!nonEmpty(value[key])) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.' + key, key + ' is required.'); });
+    if (!internal.exactKeys(value.map, ['styleToken', 'subtitle', 'title']) || !nonEmpty(value.map.title) || !nonEmpty(value.map.subtitle) || !/^[a-z][a-z0-9-]*$/.test(value.map.styleToken || '')) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.map', 'map is invalid.');
+    if (!internal.exactKeys(value.classification, ['difficulty', 'level', 'subject', 'subtopic', 'topic']) || !finite(value.classification.difficulty)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.classification', 'classification is invalid.');
+    if (!internal.exactKeys(value.narrative, ['location', 'objective']) || !nonEmpty(value.narrative.location) || !nonEmpty(value.narrative.objective)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.narrative', 'narrative is invalid.');
+    if (!internal.exactKeys(value.activity, ['durationMinutes', 'tags', 'type']) || value.activity.type !== ACTIVITY || !finite(value.activity.durationMinutes) || value.activity.durationMinutes <= 0 || !Array.isArray(value.activity.tags) || value.activity.tags.some(function(tag){ return !nonEmpty(tag); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.activity', 'activity is invalid.');
+  }
+  function validateGame(game, issues) {
+    var path = '$.payload.game';
+    if (!internal.exactKeys(game, ['colonies', 'laneSeconds', 'mistakesAllowed', 'penguins', 'roundSize'])) { add(issues, E.MISSION_PAYLOAD_INVALID, path, 'game keys are invalid.'); return; }
+    var keys = [];
+    if (!Array.isArray(game.colonies) || game.colonies.length < 2 || game.colonies.length > 4) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.colonies', 'There must be 2 to 4 colonies.');
+    else game.colonies.forEach(function(colony, index){
+      if (!internal.exactKeys(colony, ['key', 'label']) || !/^[a-z][a-z0-9-]*$/.test(colony.key || '') || !plainText(colony.label, 40) || keys.indexOf(colony.key) !== -1) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.colonies[' + index + ']', 'Colony is invalid.');
+      else keys.push(colony.key);
+    });
+    if (!Array.isArray(game.penguins) || game.penguins.length < 4 || game.penguins.length > 60) { add(issues, E.MISSION_PAYLOAD_INVALID, path + '.penguins', 'There must be 4 to 60 penguins.'); return; }
+    var texts = {};
+    game.penguins.forEach(function(penguin, index){
+      var p = path + '.penguins[' + index + ']';
+      if (!internal.exactKeys(penguin, ['colony', 'text']) || !plainText(penguin.text, 60) || keys.indexOf(penguin.colony) === -1) add(issues, E.MISSION_PAYLOAD_INVALID, p, 'Penguin is invalid.');
+      else { var t = penguin.text.trim().toLowerCase(); if (texts[t]) add(issues, E.MISSION_PAYLOAD_INVALID, p, 'Penguin text is repeated.'); texts[t] = true; }
+    });
+    keys.forEach(function(key){ if (!game.penguins.some(function(p){ return p.colony === key; })) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.penguins', 'Every colony needs penguins.'); });
+    if (!Number.isInteger(game.roundSize) || game.roundSize < 4 || game.roundSize > game.penguins.length) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.roundSize', 'roundSize must be between 4 and the number of penguins.');
+    if (!Number.isInteger(game.mistakesAllowed) || game.mistakesAllowed < 0 || game.mistakesAllowed > 10) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.mistakesAllowed', 'mistakesAllowed must be 0 to 10.');
+    if (!finite(game.laneSeconds) || game.laneSeconds < 3 || game.laneSeconds > 30) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.laneSeconds', 'laneSeconds must be 3 to 30.');
+  }
+  function validatePresentation(value, issues) {
+    if (!internal.exactKeys(value, ['ariaMessage', 'hint', 'instructions', 'statement']) || ['ariaMessage', 'hint', 'instructions', 'statement'].some(function(k){ return !plainText(value[k]); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.presentation', 'presentation is invalid.');
+  }
+  function validateSpec(spec) {
+    var base = internal.validatePublishedMissionSpec(spec);
+    var issues = base.issues.slice();
+    if (!base.valid) return internal.validationResult(issues);
+    if (spec.handlerId !== HANDLER_ID) add(issues, E.MISSION_HANDLER_NOT_FOUND, '$.handlerId', 'Handler identity does not match.');
+    if (spec.handlerVersion !== HANDLER_VERSION) add(issues, E.MISSION_HANDLER_VERSION_UNSUPPORTED, '$.handlerVersion', 'Handler version does not match.');
+    if (!internal.exactKeys(spec.payload, ['game', 'metadata', 'presentation'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload', 'Payload keys are invalid.'); return internal.validationResult(issues); }
+    validateMetadata(spec.payload.metadata, issues);
+    validateGame(spec.payload.game, issues);
+    validatePresentation(spec.payload.presentation, issues);
+    return internal.validationResult(issues);
+  }
+  function escapeText(value) { return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+  // Sorteo de la tanda: barajado de Fisher-Yates con la semilla, asegurando
+  // al menos un pingüino de cada colonia.
+  function drawRound(game, random) {
+    var order = game.penguins.map(function(_, i){ return i; });
+    for (var i = order.length - 1; i > 0; i -= 1) {
+      var sample = random();
+      if (!finite(sample) || sample < 0 || sample >= 1) { var e = new Error('RNG must return a finite value in [0, 1).'); e.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw e; }
+      var j = Math.floor(sample * (i + 1)); var t = order[i]; order[i] = order[j]; order[j] = t;
+    }
+    var round = order.slice(0, game.roundSize);
+    game.colonies.forEach(function(colony){
+      if (round.some(function(index){ return game.penguins[index].colony === colony.key; })) return;
+      var spare = order.slice(game.roundSize).filter(function(index){ return game.penguins[index].colony === colony.key; })[0];
+      var counts = {}; round.forEach(function(index){ var k = game.penguins[index].colony; counts[k] = (counts[k] || 0) + 1; });
+      for (var r = round.length - 1; r >= 0; r -= 1) { if (counts[game.penguins[round[r]].colony] > 1) { round[r] = spare; break; } }
+    });
+    return round;
+  }
+  function roundContent(game, presentation, indices) {
+    return {
+      text: escapeText(presentation.statement),
+      question: presentation.instructions,
+      svg: '',
+      game: {
+        kind: 'penguin-colonies',
+        colonies: game.colonies.map(function(c){ return {key: c.key, label: c.label}; }),
+        penguins: indices.map(function(index){ return {text: game.penguins[index].text, colony: game.penguins[index].colony}; }),
+        mistakesAllowed: game.mistakesAllowed,
+        laneSeconds: game.laneSeconds
+      }
+    };
+  }
+
+  function materialize(spec) {
+    var validation = validateSpec(spec);
+    if (!validation.valid) { var invalid = new Error(validation.issues[0].message); invalid.code = validation.issues[0].code; throw invalid; }
+    var frozenSpec = internal.deepFreeze(internal.cloneStrict(spec, []));
+    var payload = frozenSpec.payload;
+    var metadata = payload.metadata;
+    function generate(random, variant) {
+      if (typeof random !== 'function') { var rngError = new Error('A seeded RNG function is required.'); rngError.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw rngError; }
+      var round = drawRound(payload.game, random);
+      return internal.deepFreeze({variant: variant, handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, values: {round: round}, expected: round.length, required: [], alternatives: [], hint: payload.presentation.hint});
+    }
+    function content(generated) {
+      var round = generated && generated.values && Array.isArray(generated.values.round) ? generated.values.round : null;
+      if (!round || round.some(function(i){ return !payload.game.penguins[i]; })) { var stateError = new Error('Generated state is invalid.'); stateError.code = E.MISSION_MATERIALIZATION_FAILED; throw stateError; }
+      return internal.deepFreeze(roundContent(payload.game, payload.presentation, round));
+    }
+    return internal.deepFreeze({id: frozenSpec.missionId, numero: metadata.number, titulo: metadata.title, nombreCorto: metadata.shortTitle, mapa: {titulo: metadata.map.title, subtitulo: metadata.map.subtitle, clase: metadata.map.styleToken}, clasificacion: {materia: metadata.classification.subject, tema: metadata.classification.topic, subtema: metadata.classification.subtopic, nivel: metadata.classification.level, dificultad: metadata.classification.difficulty}, narrativa: {ubicacion: metadata.narrative.location, objetivo: metadata.narrative.objective}, tipoActividad: metadata.activity.type, duracionEstimadaMinutos: metadata.activity.durationMinutes, etiquetas: metadata.activity.tags, mensajeAria: payload.presentation.ariaMessage, ejemploProcedimiento: '', unidad: 'pingüinos', handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, generar: generate, contenido: content});
+  }
+
+  internal.createPenguinColoniesHandler = function(){ return internal.deepFreeze({handlerId: HANDLER_ID, handlerVersion: HANDLER_VERSION, validateSpec: validateSpec, materialize: materialize}); };
+  internal.penguinColoniesRound = function(game, random){ return drawRound(game, random); };
+  internal.penguinColoniesContent = function(game, presentation, indices){ return roundContent(game, presentation, indices); };
+})();
+
+;
+/* ---- js/runtime/minigames/penguin-colonies-game.js ---- */
+/* CRIOS — minijuego "Pingüinos a la colonia" (vista en el celular)
+ *
+ * mount(contenedor, juego, opciones) arma la fila de hielo, los botones de las
+ * colonias y los comodines. Los pingüinos cruzan de derecha a izquierda; el
+ * estudiante toca (o aprieta 1-4) la colonia de cada uno antes de que se pase.
+ *  - Acierto: el pingüino entra a su colonia y la fila acelera un poco.
+ *  - Error o pingüino que se pasa: cuenta un error y el pingüino vuelve a la fila.
+ *  - Comodines: Témpano (frena la fila unos segundos) y Brújula (marca la
+ *    colonia del pingüino actual). Cada 4 aciertos seguidos se gana un témpano.
+ * Al ubicar a todos se llama a opciones.onWin(cantidad).
+ */
+(function(root){
+  'use strict';
+
+  var FREEZE_MS = 5000;
+  var STREAK_FOR_FREEZE = 4;
+  var MIN_SPEED_FACTOR = 0.6;
+
+  function el(tag, className, text){
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function createState(game){
+    return {
+      queue: game.penguins.map(function(_, i){ return i; }),
+      placed: 0,
+      mistakes: 0,
+      streak: 0,
+      freezes: 1,
+      compasses: 1,
+      speed: 1,
+      progress: 0,
+      frozenUntil: 0,
+      compassOn: false,
+      over: false,
+      won: false,
+      perColony: {}
+    };
+  }
+
+  // Lógica pura (sin DOM), para poder probarla.
+  function createEngine(game){
+    var state = createState(game);
+    function current(){ return state.queue.length ? game.penguins[state.queue[0]] : null; }
+    function requeue(){ state.queue.push(state.queue.shift()); state.progress = 0; state.compassOn = false; }
+    function fail(reason){
+      state.mistakes += 1; state.streak = 0;
+      if (state.mistakes > game.mistakesAllowed) { state.over = true; return {type: 'lost', reason: reason}; }
+      requeue();
+      return {type: reason};
+    }
+    function choose(colonyKey){
+      if (state.over || state.won || !current()) return {type: 'ignored'};
+      if (current().colony !== colonyKey) return fail('wrong');
+      state.perColony[colonyKey] = (state.perColony[colonyKey] || 0) + 1;
+      state.queue.shift(); state.placed += 1; state.streak += 1; state.progress = 0; state.compassOn = false;
+      state.speed = Math.max(MIN_SPEED_FACTOR, state.speed * 0.96);
+      var earned = false;
+      if (state.streak % STREAK_FOR_FREEZE === 0) { state.freezes += 1; earned = true; }
+      if (!state.queue.length) { state.won = true; return {type: 'won', earnedFreeze: earned}; }
+      return {type: 'right', earnedFreeze: earned};
+    }
+    function tick(deltaMs, now){
+      if (state.over || state.won || !current()) return null;
+      if (now < state.frozenUntil) return null;
+      state.progress += deltaMs / (game.laneSeconds * 1000 * state.speed);
+      if (state.progress >= 1) return fail('missed');
+      return null;
+    }
+    function useFreeze(now){
+      if (state.freezes < 1 || state.over || state.won || now < state.frozenUntil) return false;
+      state.freezes -= 1; state.frozenUntil = now + FREEZE_MS; return true;
+    }
+    function useCompass(){
+      if (state.compasses < 1 || state.over || state.won || state.compassOn) return false;
+      state.compasses -= 1; state.compassOn = true; return true;
+    }
+    function reset(){ state = createState(game); }
+    return {
+      get state(){ return state; },
+      current: current, choose: choose, tick: tick, useFreeze: useFreeze, useCompass: useCompass, reset: reset
+    };
+  }
+
+  function mount(container, game, options){
+    var opts = options || {};
+    var engine = createEngine(game);
+    var raf = 0, last = 0, destroyed = false;
+    container.replaceChildren();
+    var box = el('div', 'pc-game');
+    var status = el('div', 'pc-status');
+    var lane = el('div', 'pc-lane');
+    var penguin = el('div', 'pc-penguin');
+    var body = el('span', 'pc-penguin-body', '🐧');
+    var bubble = el('span', 'pc-bubble');
+    penguin.appendChild(bubble); penguin.appendChild(body);
+    lane.appendChild(penguin);
+    var colonies = el('div', 'pc-colonies');
+    var buttons = {};
+    game.colonies.forEach(function(colony, index){
+      var b = el('button', 'btn secondary pc-colony');
+      b.type = 'button';
+      b.dataset.colony = colony.key;
+      b.appendChild(el('span', 'pc-colony-key', String(index + 1)));
+      b.appendChild(el('span', 'pc-colony-label', colony.label));
+      b.appendChild(el('span', 'pc-colony-count', '0'));
+      b.addEventListener('click', function(){ pick(colony.key); });
+      buttons[colony.key] = b;
+      colonies.appendChild(b);
+    });
+    var tools = el('div', 'pc-tools');
+    var freezeBtn = el('button', 'btn secondary pc-tool'); freezeBtn.type = 'button';
+    var compassBtn = el('button', 'btn secondary pc-tool'); compassBtn.type = 'button';
+    freezeBtn.addEventListener('click', function(){ if (engine.useFreeze(performance.now())) flash('Témpano: la fila se frenó.', 'ok'); render(); });
+    compassBtn.addEventListener('click', function(){ if (engine.useCompass()) flash('Brújula: te marco la colonia.', 'ok'); render(); });
+    tools.appendChild(freezeBtn); tools.appendChild(compassBtn);
+    var message = el('div', 'pc-message');
+    var retry = el('button', 'btn pc-retry', 'Reintentar'); retry.type = 'button'; retry.hidden = true;
+    retry.addEventListener('click', function(){ engine.reset(); retry.hidden = true; message.textContent = ''; message.className = 'pc-message'; last = 0; render(); loop(); });
+    box.appendChild(status); box.appendChild(lane); box.appendChild(colonies); box.appendChild(tools); box.appendChild(message); box.appendChild(retry);
+    container.appendChild(box);
+
+    function flash(text, kind){ message.textContent = text; message.className = 'pc-message show ' + (kind || ''); }
+    function render(){
+      var s = engine.state, now = performance.now();
+      status.textContent = 'En la colonia: ' + s.placed + '/' + game.penguins.length + ' · Errores: ' + s.mistakes + '/' + game.mistakesAllowed;
+      var cur = engine.current();
+      penguin.hidden = !cur || s.over || s.won;
+      if (cur) bubble.textContent = cur.text;
+      penguin.style.left = (90 - Math.min(1, s.progress) * 80) + '%';
+      penguin.classList.toggle('pc-frozen', now < s.frozenUntil);
+      lane.classList.toggle('pc-lane-frozen', now < s.frozenUntil);
+      freezeBtn.textContent = '🧊 Témpano (' + s.freezes + ')';
+      freezeBtn.disabled = s.freezes < 1 || s.over || s.won;
+      compassBtn.textContent = '🧭 Brújula (' + s.compasses + ')';
+      compassBtn.disabled = s.compasses < 1 || s.over || s.won || s.compassOn;
+      Object.keys(buttons).forEach(function(key){
+        buttons[key].classList.toggle('pc-hint', Boolean(s.compassOn && cur && cur.colony === key));
+        buttons[key].querySelector('.pc-colony-count').textContent = String(s.perColony[key] || 0);
+        buttons[key].disabled = s.over || s.won;
+      });
+    }
+    function handle(result){
+      if (!result) return;
+      if (result.type === 'right') flash(result.earnedFreeze ? '¡Bien! Ganaste un témpano.' : '¡Bien!', 'ok');
+      if (result.type === 'wrong') flash('Esa no es su colonia. Vuelve a la fila.', 'bad');
+      if (result.type === 'missed') flash('Se te pasó. Vuelve a la fila.', 'bad');
+      if (result.type === 'lost') { flash('La fila se dispersó. Pedile ayuda a A.R.I.A. y probá otra vez.', 'bad'); retry.hidden = false; }
+      if (result.type === 'won') { flash('¡Todos en su colonia!', 'ok'); if (typeof opts.onWin === 'function') opts.onWin(game.penguins.length); }
+      if (typeof opts.onEvent === 'function') opts.onEvent(result, engine.state);
+    }
+    function pick(key){ handle(engine.choose(key)); render(); }
+    function visible(){ return container.isConnected && container.offsetParent !== null; }
+    function loop(){
+      if (destroyed) return;
+      raf = requestAnimationFrame(function(now){
+        if (destroyed) return;
+        var delta = last ? Math.min(100, now - last) : 0; last = now;
+        if (visible()) handle(engine.tick(delta, now)); else last = 0;
+        render();
+        if (!engine.state.over && !engine.state.won) loop();
+      });
+    }
+    function onKey(event){
+      if (!visible()) return;
+      var index = Number(event.key) - 1;
+      if (Number.isInteger(index) && game.colonies[index]) { event.preventDefault(); pick(game.colonies[index].key); }
+    }
+    document.addEventListener('keydown', onKey);
+    render(); loop();
+    return {
+      engine: engine,
+      destroy: function(){ destroyed = true; cancelAnimationFrame(raf); document.removeEventListener('keydown', onKey); }
+    };
+  }
+
+  root.CRIOS_PENGUIN_COLONIES = Object.freeze({mount: mount, createEngine: createEngine, FREEZE_MS: FREEZE_MS, STREAK_FOR_FREEZE: STREAK_FOR_FREEZE});
+})(typeof window !== 'undefined' ? window : this);
+
+;
 /* ---- js/runtime/missions/mission-materializer.js ---- */
 /* CRIOS Runtime Missions - mission materializer */
 (function(){
@@ -4265,6 +4577,7 @@ applyUrlFlags();
   var defaultRegistry=internal.createRuntimeMissionHandlerRegistry();
   defaultRegistry.register(internal.createDeclarativeAreaHandler());
   if(typeof internal.createDeclarativeChoiceHandler==='function')defaultRegistry.register(internal.createDeclarativeChoiceHandler());
+  if(typeof internal.createPenguinColoniesHandler==='function')defaultRegistry.register(internal.createPenguinColoniesHandler());
   defaultRegistry.seal();
   function createMissionMaterializer(options){var opts=options&&typeof options==='object'?options:{};return internal.createMissionMaterializer({registry:opts.registry||defaultRegistry});}
   var api={version:'1.0.0',constants:internal.constants,createPublishedMissionSpec:internal.createPublishedMissionSpec,validatePublishedMissionSpec:internal.validatePublishedMissionSpec,isPublishedMissionSpec:internal.isPublishedMissionSpec,createRuntimeMissionHandlerRegistry:internal.createRuntimeMissionHandlerRegistry,createMissionMaterializer:createMissionMaterializer,evaluateExpression:internal.evaluateExpression,isMaterializedRuntimeMission:internal.isMaterializedRuntimeMission,has:function(id,version){return defaultRegistry.has(id,version);},get:function(id,version){return defaultRegistry.get(id,version);},list:function(){return defaultRegistry.list();}};

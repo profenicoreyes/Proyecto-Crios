@@ -5,7 +5,7 @@
 // publicable) y acá se registran con generar() y contenido() equivalentes.
 (function registrarMisionesDeModulos(){
   const fuentes = typeof window !== 'undefined'
-    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS].filter(Boolean)
+    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS, window.CRIOS_SUBJECT_GAME_MISSIONS].filter(Boolean)
     : [];
   if (!fuentes.length || typeof REGISTRO_MISIONES === 'undefined') return;
 
@@ -61,7 +61,57 @@
     });
   }
 
+  // Misma tanda que el handler crios.game.penguin-colonies (Fisher-Yates con la semilla
+  // y al menos un pingüino de cada colonia).
+  function sortearTanda(juego, aleatorio){
+    const orden = juego.penguins.map((_, i) => i);
+    for (let i = orden.length - 1; i > 0; i -= 1) { const j = Math.floor(aleatorio() * (i + 1)); const t = orden[i]; orden[i] = orden[j]; orden[j] = t; }
+    const tanda = orden.slice(0, juego.roundSize);
+    juego.colonies.forEach((colonia) => {
+      if (tanda.some((i) => juego.penguins[i].colony === colonia.key)) return;
+      const repuesto = orden.slice(juego.roundSize).filter((i) => juego.penguins[i].colony === colonia.key)[0];
+      const cuenta = {}; tanda.forEach((i) => { const k = juego.penguins[i].colony; cuenta[k] = (cuenta[k] || 0) + 1; });
+      for (let r = tanda.length - 1; r >= 0; r -= 1) { if (cuenta[juego.penguins[tanda[r]].colony] > 1) { tanda[r] = repuesto; break; } }
+    });
+    return tanda;
+  }
+  function registrarMinijuego(item){
+    const p = item.payload;
+    const m = p.metadata;
+    REGISTRO_MISIONES.registrar({
+      id: item.missionId,
+      numero: m.number,
+      titulo: m.title,
+      nombreCorto: m.shortTitle,
+      mapa: Object.freeze({titulo: m.map.title, subtitulo: m.map.subtitle, clase: m.map.styleToken}),
+      clasificacion: Object.freeze({materia: m.classification.subject, tema: m.classification.topic, subtema: m.classification.subtopic, nivel: m.classification.level, dificultad: m.classification.difficulty}),
+      curriculum: CRIOS_CURRICULUM.createMissionReference(item.curriculumId),
+      narrativa: Object.freeze({ubicacion: m.narrative.location, objetivo: m.narrative.objective}),
+      tipoActividad: m.activity.type,
+      duracionEstimadaMinutos: m.activity.durationMinutes,
+      etiquetas: Object.freeze(m.activity.tags.slice()),
+      modulo: item.moduleId,
+      mensajeAria: p.presentation.ariaMessage,
+      ejemploProcedimiento: '',
+      unidad: 'pingüinos',
+      generar(aleatorio, variante) {
+        const tanda = sortearTanda(p.game, aleatorio);
+        return {variant: variante, round: tanda, expected: tanda.length, required: [], alternatives: [], hint: p.presentation.hint};
+      },
+      contenido(d) {
+        return {text: escapar(p.presentation.statement), question: p.presentation.instructions, svg: '', game: {
+          kind: 'penguin-colonies',
+          colonies: p.game.colonies.map((c) => ({key: c.key, label: c.label})),
+          penguins: d.round.map((i) => ({text: p.game.penguins[i].text, colony: p.game.penguins[i].colony})),
+          mistakesAllowed: p.game.mistakesAllowed,
+          laneSeconds: p.game.laneSeconds
+        }};
+      }
+    });
+  }
+
   fuentes.forEach((fuente) => fuente.list().forEach((item) => {
+    if (item.handlerId === 'crios.game.penguin-colonies') { registrarMinijuego(item); return; }
     if (item.handlerId === 'crios.choice.declarative') { registrarOpcionMultiple(item); return; }
     const p = item.payload;
     const m = p.metadata;

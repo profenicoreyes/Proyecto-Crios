@@ -2021,6 +2021,7 @@ function renderMission(id){
   document.getElementById('question-'+id).textContent=content.question;
   document.getElementById('blueprint-'+id).innerHTML=content.svg;
   document.getElementById('hintText-'+id).innerHTML='<p>'+data.hint+'</p>';
+  if(esMinijuego(definition)) montarMinijuego(id,content);
   const choices=document.getElementById('choices-'+id);
   if(choices&&Array.isArray(content.options)){
     choices.replaceChildren();
@@ -2033,6 +2034,17 @@ function renderMission(id){
     });
   }
 }
+const minijuegosMontados={};
+function esMinijuego(definition){return Boolean(definition&&definition.tipoActividad==='minijuego-clasificar');}
+function montarMinijuego(id,content){
+  const host=document.getElementById('blueprint-'+id);
+  if(host) host.classList.add('minigame-host');
+  const gameHost=host&&(host.querySelector('#game-'+CSS.escape(id))||(()=>{const d=document.createElement('div');d.id='game-'+id;d.className='minigame-stage';host.replaceChildren(d);return d;})());
+  const api=window.CRIOS_PENGUIN_COLONIES;
+  if(!gameHost||!api||!content.game||content.game.kind!=='penguin-colonies') return;
+  if(minijuegosMontados[id]) minijuegosMontados[id].destroy();
+  minijuegosMontados[id]=api.mount(gameHost,content.game,{onWin:(cantidad)=>{document.getElementById('answer-'+id).value=String(cantidad);validateMissionResult(id);}});
+}
 function esOpcionMultiple(definition){return Boolean(definition&&definition.tipoActividad==='opcion-multiple');}
 function missionScreenTemplate(id,definition){
   return `<section id="mission-${id}" class="screen mission">
@@ -2041,7 +2053,7 @@ function missionScreenTemplate(id,definition){
       <div class="mission-grid"><div class="blueprint panel" id="blueprint-${id}"></div><div class="mission-info panel">
         <div class="brief"><strong>A.R.I.A.:</strong> ${definition.mensajeAria}</div>
         <div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div>
-        ${esOpcionMultiple(definition)?`<div class="procedure-box choice-box"><label>ELEGÍ LA RESPUESTA</label><p class="small">Tocá la opción que creés correcta.</p><div id="choices-${id}" class="choice-list" role="group" aria-label="Opciones"></div><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:`<div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
+        ${esMinijuego(definition)?`<div class="procedure-box game-box"><label>MINIJUEGO</label><p class="small">Jugá en el panel de la izquierda. Al ubicar a todos los pingüinos, el módulo queda recuperado.</p><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:esOpcionMultiple(definition)?`<div class="procedure-box choice-box"><label>ELEGÍ LA RESPUESTA</label><p class="small">Tocá la opción que creés correcta.</p><div id="choices-${id}" class="choice-list" role="group" aria-label="Opciones"></div><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:`<div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
           <div class="procedure-row"><input id="procedure-${id}" autocomplete="off" spellcheck="false" placeholder="${definition.ejemploProcedimiento}"><button class="btn" onclick="validateProcedure('${id}')">Verificar procedimiento</button></div>
           <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en ${unidadVisible(definition.unidad)}"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
         </div>`}<details id="hint-${id}" onclick="registerHint('${id}')"><summary>Solicitar asistencia de A.R.I.A.</summary><div id="hintText-${id}"></div></details>

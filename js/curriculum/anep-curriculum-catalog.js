@@ -640,6 +640,34 @@
         url: '',
         verificadoComoVigente: '2026-12-19'
       }
+    },
+    'anep-ebi-fisicoquimica-t5-g8': {
+      referenceId: 'anep-ebi-fisicoquimica-t5-g8',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EBI',
+      nivel: 'Educación Básica Integrada',
+      tramo: 5,
+      gradosSugeridos: [8],
+      subsistemas: ['DGES', 'DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Ciencias Físico-Químicas',
+      eje: 'Materia',
+      contenido: 'Sistemas materiales: mezclas homogéneas y heterogéneas',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Básica Integrada. Ciencias Físico-Químicas. Tramo 5 | Grado 8.º',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '8.º grado',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: 'https://www.anep.edu.uy/documentos-curriculares/ebi/programas-ebi-2023-2023',
+        verificadoComoVigente: '2026-12-19'
+      }
     }
   });
 
