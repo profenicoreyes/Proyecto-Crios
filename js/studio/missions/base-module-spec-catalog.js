@@ -6,8 +6,12 @@
   // a catalog with both: the original missions first, then the new ones.
 
   var runtime = window.CRIOS_RUNTIME_MISSION_HANDLERS;
-  var source = window.CRIOS_BASE_MODULE_MISSIONS;
-  if (!runtime || typeof runtime.createPublishedMissionSpec !== 'function' || !source) return;
+  var sources = [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS].filter(Boolean);
+  if (!runtime || typeof runtime.createPublishedMissionSpec !== 'function' || !sources.length) return;
+  var source = {
+    list: function(){ return sources.reduce(function(all, s){ return all.concat(s.list()); }, []); },
+    get: function(id){ for (var i = 0; i < sources.length; i += 1) { var item = sources[i].get(id); if (item) return item; } return null; }
+  };
 
   function input(item){ return {missionId: item.missionId, handlerId: item.handlerId, handlerVersion: item.handlerVersion, payload: JSON.parse(JSON.stringify(item.payload))}; }
 

@@ -4,8 +4,10 @@
 // Studio. Se escriben una sola vez en js/base/base-module-missions.js (formato
 // publicable) y acá se registran con generar() y contenido() equivalentes.
 (function registrarMisionesDeModulos(){
-  const fuente = typeof window !== 'undefined' ? window.CRIOS_BASE_MODULE_MISSIONS : null;
-  if (!fuente || typeof REGISTRO_MISIONES === 'undefined') return;
+  const fuentes = typeof window !== 'undefined'
+    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS].filter(Boolean)
+    : [];
+  if (!fuentes.length || typeof REGISTRO_MISIONES === 'undefined') return;
 
   const OPERACIONES = {add: (a, b) => a + b, subtract: (a, b) => a - b, multiply: (a, b) => a * b, divide: (a, b) => a / b};
   function evaluar(nodo, valores){
@@ -28,7 +30,7 @@
     return `<svg viewBox="0 0 ${escena.width} ${escena.height}">${partes.join('')}</svg>`;
   }
 
-  fuente.list().forEach((item) => {
+  fuentes.forEach((fuente) => fuente.list().forEach((item) => {
     const p = item.payload;
     const m = p.metadata;
     REGISTRO_MISIONES.registrar({
@@ -38,7 +40,7 @@
       nombreCorto: m.shortTitle,
       mapa: Object.freeze({titulo: m.map.title, subtitulo: m.map.subtitle, clase: m.map.styleToken}),
       clasificacion: Object.freeze({materia: m.classification.subject, tema: m.classification.topic, subtema: m.classification.subtopic, nivel: m.classification.level, dificultad: m.classification.difficulty}),
-      curriculum: CRIOS_CURRICULUM.createMissionReference('anep-ebi-matematica-t5-g7-areas'),
+      curriculum: CRIOS_CURRICULUM.createMissionReference(item.curriculumId || 'anep-ebi-matematica-t5-g7-areas'),
       narrativa: Object.freeze({ubicacion: m.narrative.location, objetivo: m.narrative.objective}),
       tipoActividad: m.activity.type,
       duracionEstimadaMinutos: m.activity.durationMinutes,
@@ -46,6 +48,7 @@
       modulo: item.moduleId,
       mensajeAria: p.presentation.ariaMessage,
       ejemploProcedimiento: p.presentation.procedurePlaceholder,
+      unidad: p.assessment.unit,
       generar(aleatorio, variante) {
         const valores = {variant: variante};
         p.generation.variables.forEach((x) => { valores[x.name] = elegirAlAzar(x.values, aleatorio); });
@@ -58,8 +61,8 @@
         return valores;
       },
       contenido(d) {
-        return {text: completar(p.presentation.statement, d), question: p.presentation.question, svg: dibujar(p.presentation.scene, d)};
+        return {text: completar(p.presentation.statement, d), question: completar(p.presentation.question, d), svg: dibujar(p.presentation.scene, d)};
       }
     });
-  });
+  }));
 })();

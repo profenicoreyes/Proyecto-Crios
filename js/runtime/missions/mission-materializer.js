@@ -2,7 +2,7 @@
 (function(){
   'use strict';
   var internal=window.__CRIOS_RUNTIME_MISSION_INTERNAL__;if(!internal)throw new Error('Mission modules must load first.');var E=internal.constants.errorCodes;
-  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo'];
+  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo','unidad'];
   function isMaterializedRuntimeMission(value){return internal.isPlainObject(value)&&internal.exactKeys(value,MATERIALIZED_KEYS)&&typeof value.id==='string'&&value.id.trim()&&typeof value.handlerId==='string'&&typeof value.handlerVersion==='string'&&typeof value.generar==='function'&&typeof value.contenido==='function'&&Object.isFrozen(value);}
   function createMissionMaterializer(options){
     var registry=options&&options.registry;if(!registry||typeof registry.get!=='function')throw new Error('A handler registry is required.');

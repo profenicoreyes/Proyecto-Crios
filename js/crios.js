@@ -1422,7 +1422,7 @@ function validateFinal(){
     persistSession();
     fb.className='feedback show ok';
     fb.textContent='Coincidencia confirmada. Activando secuencia final…';
-    document.getElementById('finalStatus').innerHTML='<div class="result">100 %</div><h2 style="color:var(--ok)">COMPLEJO ESTABLE</h2><p>Superficie controlada: '+expected+' m²</p>';
+    document.getElementById('finalStatus').innerHTML='<div class="result">100 %</div><h2 style="color:var(--ok)">COMPLEJO ESTABLE</h2><p>'+(campanaDeSuperficies()?'Superficie controlada: '+expected+' m²':'Código de estabilización: '+expected)+'</p>';
     document.getElementById('creditsTotal').textContent=expected;
     traceEvent('persistence:before', {
       storage: 'sessionStorage',
@@ -2031,7 +2031,7 @@ function missionScreenTemplate(id,definition){
         <div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div>
         <div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
           <div class="procedure-row"><input id="procedure-${id}" autocomplete="off" spellcheck="false" placeholder="${definition.ejemploProcedimiento}"><button class="btn" onclick="validateProcedure('${id}')">Verificar procedimiento</button></div>
-          <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en m²"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
+          <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en ${unidadVisible(definition.unidad)}"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
         </div><details id="hint-${id}" onclick="registerHint('${id}')"><summary>Solicitar asistencia de A.R.I.A.</summary><div id="hintText-${id}"></div></details>
       </div></div>
     </div></section>`;
@@ -2041,7 +2041,8 @@ function setupMissionUI(){
   const modules=document.getElementById('missionMapModules');
   const statusList=document.getElementById('missionStatusList');
   if(screens) screens.innerHTML=missionIds.map(id=>missionScreenTemplate(id,obtenerMision(id))).join('');
-  if(modules) modules.innerHTML=missionIds.map(id=>{const m=obtenerMision(id);return `<button class="module ${m.mapa.clase}" id="card-${id}" onclick="openMission('${id}')"><span class="dot"></span><strong>${m.mapa.titulo||m.titulo}</strong><br><span class="small">${m.mapa.subtitulo}</span></button>`;}).join('');
+  const clases=clasesDeMapa();
+  if(modules) modules.innerHTML=missionIds.map(id=>{const m=obtenerMision(id);return `<button class="module ${clases[id]}" id="card-${id}" onclick="openMission('${id}')"><span class="dot"></span><strong>${m.mapa.titulo||m.titulo}</strong><br><span class="small">${m.mapa.subtitulo}</span></button>`;}).join('');
   if(statusList) statusList.innerHTML=missionIds.map(id=>`<div class="mini" id="mini-${id}">● ${obtenerMision(id).nombreCorto}: sin respuesta</div>`).join('');
   const count=document.getElementById('doneCount');
   if(count) count.textContent='0/'+missionIds.length;
@@ -2118,9 +2119,37 @@ function persistStats(){
   const sessionSaved=persistSession();
   return statsSaved&&sessionSaved;
 }
+const POSICIONES_MAPA=['m-energy','m-green','m-ice','m-hangar','m-fuel','m-comms','m-kitchen','m-lab','m-meteo','m-workshop','m-med','m-dorms'];
+// Cada misión ocupa un lugar propio del mapa: si dos comparten clase o la
+// clase no tiene lugar, la segunda pasa al primer lugar libre.
+function clasesDeMapa(){
+  const usadas=new Set();const salida={};const pendientes=[];
+  missionIds.forEach(id=>{const clase=obtenerMision(id).mapa.clase;if(POSICIONES_MAPA.includes(clase)&&!usadas.has(clase)){usadas.add(clase);salida[id]=clase;}else pendientes.push(id);});
+  pendientes.forEach(id=>{const libre=POSICIONES_MAPA.find(c=>!usadas.has(c));if(libre){usadas.add(libre);salida[id]=libre;}else salida[id]=obtenerMision(id).mapa.clase;});
+  return salida;
+}
+function unidadVisible(unidad){
+  const valor=String(unidad==null?'':unidad).trim();
+  if(!valor||valor==='m2') return 'm²';
+  if(valor==='m3') return 'm³';
+  if(valor==='cm2') return 'cm²';
+  if(valor==='cm3') return 'cm³';
+  if(valor==='km2') return 'km²';
+  return valor;
+}
+function unidadDeMision(id){const mision=obtenerMision(id);return unidadVisible(mision&&mision.unidad);}
+function campanaDeSuperficies(){return missionIds.every(id=>unidadDeMision(id)==='m²');}
+function conUnidad(valor,unidad){return unidad==='%'||unidad==='°C'||unidad==='°'?valor+unidad:valor+' '+unidad;}
 function getFinalExpected(){ensureMissionData();return missionIds.reduce((sum,id)=>sum+missionData[id].expected,0)-missionData.adjustMinus+missionData.adjustPlus}
 function renderFinal(){
   ensureMissionData();
+  const finalAnswer=document.getElementById('finalAnswer');
+  if(finalAnswer) finalAnswer.placeholder=campanaDeSuperficies()?'Superficie final':'Código de estabilización';
+  if(!campanaDeSuperficies()){
+    document.getElementById('finalSystems').innerHTML=missionIds.map(id=>obtenerMision(id).nombreCorto.toUpperCase()+' = '+conUnidad(missionData[id].expected,unidadDeMision(id))).join('<br>')+`<br>AJUSTES = −${missionData.adjustMinus} + ${missionData.adjustPlus}`;
+    document.getElementById('finalInstruction').innerHTML=`Sumen los ${missionIds.length} valores recuperados, sin las unidades, para formar el código de estabilización. Luego resten <strong>${missionData.adjustMinus}</strong> por interferencias y agreguen <strong>${missionData.adjustPlus}</strong> de reserva.`;
+    return;
+  }
   document.getElementById('finalSystems').innerHTML=missionIds.map(id=>obtenerMision(id).nombreCorto.toUpperCase()+' = '+missionData[id].expected+' m²').join('<br>')+`<br>AJUSTES = −${missionData.adjustMinus} m² + ${missionData.adjustPlus} m²`;
   document.getElementById('finalInstruction').innerHTML=`Sumen las ${missionIds.length} superficies recuperadas. Luego resten <strong>${missionData.adjustMinus} m²</strong> de corredores aislados y agreguen <strong>${missionData.adjustPlus} m²</strong> de reserva térmica.`;
 }

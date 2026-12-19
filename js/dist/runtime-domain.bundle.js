@@ -4135,7 +4135,7 @@ applyUrlFlags();
       return internal.deepFreeze({text:interpolate(payload.presentation.statement,environment),question:interpolate(payload.presentation.question,environment),svg:renderScene(payload.presentation.scene,environment)});
     }
     var metadata=payload.metadata;
-    return internal.deepFreeze({id:frozenSpec.missionId,numero:metadata.number,titulo:metadata.title,nombreCorto:metadata.shortTitle,mapa:{titulo:metadata.map.title,subtitulo:metadata.map.subtitle,clase:metadata.map.styleToken},clasificacion:{materia:metadata.classification.subject,tema:metadata.classification.topic,subtema:metadata.classification.subtopic,nivel:metadata.classification.level,dificultad:metadata.classification.difficulty},narrativa:{ubicacion:metadata.narrative.location,objetivo:metadata.narrative.objective},tipoActividad:metadata.activity.type,duracionEstimadaMinutos:metadata.activity.durationMinutes,etiquetas:metadata.activity.tags,mensajeAria:payload.presentation.ariaMessage,ejemploProcedimiento:payload.presentation.procedurePlaceholder,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,generar:generate,contenido:content});
+    return internal.deepFreeze({id:frozenSpec.missionId,numero:metadata.number,titulo:metadata.title,nombreCorto:metadata.shortTitle,mapa:{titulo:metadata.map.title,subtitulo:metadata.map.subtitle,clase:metadata.map.styleToken},clasificacion:{materia:metadata.classification.subject,tema:metadata.classification.topic,subtema:metadata.classification.subtopic,nivel:metadata.classification.level,dificultad:metadata.classification.difficulty},narrativa:{ubicacion:metadata.narrative.location,objetivo:metadata.narrative.objective},tipoActividad:metadata.activity.type,duracionEstimadaMinutos:metadata.activity.durationMinutes,etiquetas:metadata.activity.tags,mensajeAria:payload.presentation.ariaMessage,unidad:payload.assessment.unit,ejemploProcedimiento:payload.presentation.procedurePlaceholder,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,generar:generate,contenido:content});
   }
   internal.createDeclarativeAreaHandler=function(){return internal.deepFreeze({handlerId:C.DEFAULT_HANDLER_ID,handlerVersion:C.DEFAULT_HANDLER_VERSION,validateSpec:validateSpec,materialize:materialize});};
 })();
@@ -4146,7 +4146,7 @@ applyUrlFlags();
 (function(){
   'use strict';
   var internal=window.__CRIOS_RUNTIME_MISSION_INTERNAL__;if(!internal)throw new Error('Mission modules must load first.');var E=internal.constants.errorCodes;
-  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo'];
+  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo','unidad'];
   function isMaterializedRuntimeMission(value){return internal.isPlainObject(value)&&internal.exactKeys(value,MATERIALIZED_KEYS)&&typeof value.id==='string'&&value.id.trim()&&typeof value.handlerId==='string'&&typeof value.handlerVersion==='string'&&typeof value.generar==='function'&&typeof value.contenido==='function'&&Object.isFrozen(value);}
   function createMissionMaterializer(options){
     var registry=options&&options.registry;if(!registry||typeof registry.get!=='function')throw new Error('A handler registry is required.');
