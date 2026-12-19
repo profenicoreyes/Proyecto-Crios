@@ -4135,10 +4135,413 @@ applyUrlFlags();
       return internal.deepFreeze({text:interpolate(payload.presentation.statement,environment),question:interpolate(payload.presentation.question,environment),svg:renderScene(payload.presentation.scene,environment)});
     }
     var metadata=payload.metadata;
-    return internal.deepFreeze({id:frozenSpec.missionId,numero:metadata.number,titulo:metadata.title,nombreCorto:metadata.shortTitle,mapa:{titulo:metadata.map.title,subtitulo:metadata.map.subtitle,clase:metadata.map.styleToken},clasificacion:{materia:metadata.classification.subject,tema:metadata.classification.topic,subtema:metadata.classification.subtopic,nivel:metadata.classification.level,dificultad:metadata.classification.difficulty},narrativa:{ubicacion:metadata.narrative.location,objetivo:metadata.narrative.objective},tipoActividad:metadata.activity.type,duracionEstimadaMinutos:metadata.activity.durationMinutes,etiquetas:metadata.activity.tags,mensajeAria:payload.presentation.ariaMessage,ejemploProcedimiento:payload.presentation.procedurePlaceholder,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,generar:generate,contenido:content});
+    return internal.deepFreeze({id:frozenSpec.missionId,numero:metadata.number,titulo:metadata.title,nombreCorto:metadata.shortTitle,mapa:{titulo:metadata.map.title,subtitulo:metadata.map.subtitle,clase:metadata.map.styleToken},clasificacion:{materia:metadata.classification.subject,tema:metadata.classification.topic,subtema:metadata.classification.subtopic,nivel:metadata.classification.level,dificultad:metadata.classification.difficulty},narrativa:{ubicacion:metadata.narrative.location,objetivo:metadata.narrative.objective},tipoActividad:metadata.activity.type,duracionEstimadaMinutos:metadata.activity.durationMinutes,etiquetas:metadata.activity.tags,mensajeAria:payload.presentation.ariaMessage,unidad:payload.assessment.unit,ejemploProcedimiento:payload.presentation.procedurePlaceholder,handlerId:frozenSpec.handlerId,handlerVersion:frozenSpec.handlerVersion,generar:generate,contenido:content});
   }
   internal.createDeclarativeAreaHandler=function(){return internal.deepFreeze({handlerId:C.DEFAULT_HANDLER_ID,handlerVersion:C.DEFAULT_HANDLER_VERSION,validateSpec:validateSpec,materialize:materialize});};
 })();
+
+;
+/* ---- js/runtime/missions/declarative-choice-handler.js ---- */
+/* CRIOS Runtime Missions - declarative multiple-choice handler
+ *
+ * Para asignaturas que no son de cálculo: cada ejercicio trae varias preguntas
+ * de opción múltiple y cada variante (cada estudiante) recibe una de ellas.
+ * La respuesta esperada es el número de la opción correcta (1, 2, 3...).
+ */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal || typeof internal.validatePublishedMissionSpec !== 'function') throw new Error('Published mission spec module must load first.');
+  var C = internal.constants;
+  var E = C.errorCodes;
+  var HANDLER_ID = 'crios.choice.declarative';
+  var HANDLER_VERSION = '1.0.0';
+  var MAX_ITEMS = 30;
+  var MAX_OPTIONS = 6;
+
+  function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function finite(value) { return typeof value === 'number' && Number.isFinite(value); }
+  function plainText(value) { return nonEmpty(value) && value.length <= C.limits.TEMPLATE_MAX_LENGTH && !/[<>{}]/.test(value); }
+
+  function validateMetadata(value, issues) {
+    if (!internal.exactKeys(value, ['activity', 'classification', 'map', 'narrative', 'number', 'shortTitle', 'title'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.metadata', 'metadata keys are invalid.'); return; }
+    ['number', 'shortTitle', 'title'].forEach(function(key){ if (!nonEmpty(value[key])) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.' + key, key + ' is required.'); });
+    if (!internal.exactKeys(value.map, ['styleToken', 'subtitle', 'title']) || !nonEmpty(value.map.title) || !nonEmpty(value.map.subtitle) || !/^[a-z][a-z0-9-]*$/.test(value.map.styleToken || '')) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.map', 'map is invalid.');
+    if (!internal.exactKeys(value.classification, ['difficulty', 'level', 'subject', 'subtopic', 'topic']) || !finite(value.classification.difficulty)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.classification', 'classification is invalid.');
+    if (!internal.exactKeys(value.narrative, ['location', 'objective']) || !nonEmpty(value.narrative.location) || !nonEmpty(value.narrative.objective)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.narrative', 'narrative is invalid.');
+    if (!internal.exactKeys(value.activity, ['durationMinutes', 'tags', 'type']) || value.activity.type !== 'opcion-multiple' || !finite(value.activity.durationMinutes) || value.activity.durationMinutes <= 0 || !Array.isArray(value.activity.tags) || value.activity.tags.some(function(tag){ return !nonEmpty(tag); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.activity', 'activity is invalid.');
+  }
+  function validateItems(items, issues) {
+    if (!Array.isArray(items) || items.length < 1 || items.length > MAX_ITEMS) { add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.items', 'items must hold 1 to ' + MAX_ITEMS + ' questions.'); return; }
+    items.forEach(function(item, index){
+      var path = '$.payload.items[' + index + ']';
+      if (!internal.exactKeys(item, ['correct', 'options', 'question', 'statement'])) { add(issues, E.MISSION_PAYLOAD_INVALID, path, 'item keys are invalid.'); return; }
+      if (!plainText(item.statement) || !plainText(item.question)) add(issues, E.MISSION_PAYLOAD_INVALID, path, 'statement and question must be plain text.');
+      if (!Array.isArray(item.options) || item.options.length < 2 || item.options.length > MAX_OPTIONS || item.options.some(function(o){ return !plainText(o); })) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.options', 'options must be 2 to ' + MAX_OPTIONS + ' plain texts.');
+      else if (new Set(item.options.map(function(o){ return o.trim().toLowerCase(); })).size !== item.options.length) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.options', 'options must be different.');
+      if (!Number.isInteger(item.correct) || !Array.isArray(item.options) || item.correct < 1 || item.correct > item.options.length) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.correct', 'correct must be the number of one option.');
+    });
+  }
+  function validatePresentation(value, issues) {
+    if (!internal.exactKeys(value, ['ariaMessage', 'hint']) || !plainText(value.ariaMessage) || !plainText(value.hint)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.presentation', 'presentation is invalid.');
+  }
+  function validateSpec(spec) {
+    var base = internal.validatePublishedMissionSpec(spec);
+    var issues = base.issues.slice();
+    if (!base.valid) return internal.validationResult(issues);
+    if (spec.handlerId !== HANDLER_ID) add(issues, E.MISSION_HANDLER_NOT_FOUND, '$.handlerId', 'Handler identity does not match.');
+    if (spec.handlerVersion !== HANDLER_VERSION) add(issues, E.MISSION_HANDLER_VERSION_UNSUPPORTED, '$.handlerVersion', 'Handler version does not match.');
+    if (!internal.exactKeys(spec.payload, ['items', 'metadata', 'presentation'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload', 'Payload keys are invalid.'); return internal.validationResult(issues); }
+    validateMetadata(spec.payload.metadata, issues);
+    validateItems(spec.payload.items, issues);
+    validatePresentation(spec.payload.presentation, issues);
+    return internal.validationResult(issues);
+  }
+  function escapeText(value) { return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function scene(count) {
+    var parts = ['<svg viewBox="0 0 700 430" role="img" aria-hidden="true">', '<rect x="150" y="70" width="400" height="290" fill="none" stroke="#80e8ff" stroke-width="4"/>', '<text x="350" y="250" fill="#ffb62e" font-size="150" font-family="Arial" text-anchor="middle">?</text>'];
+    for (var i = 0; i < count; i += 1) parts.push('<circle cx="' + (350 - (count - 1) * 30 + i * 60) + '" cy="320" r="12" fill="none" stroke="#9cb8c2" stroke-width="3"/>');
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+  function materialize(spec) {
+    var validation = validateSpec(spec);
+    if (!validation.valid) { var invalid = new Error(validation.issues[0].message); invalid.code = validation.issues[0].code; throw invalid; }
+    var frozenSpec = internal.deepFreeze(internal.cloneStrict(spec, []));
+    var payload = frozenSpec.payload;
+    var metadata = payload.metadata;
+    function generate(random, variant) {
+      if (typeof random !== 'function') { var rngError = new Error('A seeded RNG function is required.'); rngError.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw rngError; }
+      var sample = random();
+      if (!finite(sample) || sample < 0 || sample >= 1) { var sampleError = new Error('RNG must return a finite value in [0, 1).'); sampleError.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw sampleError; }
+      var itemIndex = Math.floor(sample * payload.items.length);
+      return internal.deepFreeze({variant: variant, handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, values: {item: itemIndex}, expected: payload.items[itemIndex].correct, required: [], alternatives: [], hint: payload.presentation.hint});
+    }
+    function content(generated) {
+      var index = generated && generated.values ? generated.values.item : -1;
+      var item = payload.items[index];
+      if (!item) { var stateError = new Error('Generated state is invalid.'); stateError.code = E.MISSION_MATERIALIZATION_FAILED; throw stateError; }
+      return internal.deepFreeze({text: escapeText(item.statement), question: item.question, svg: scene(item.options.length), options: item.options.slice()});
+    }
+    return internal.deepFreeze({id: frozenSpec.missionId, numero: metadata.number, titulo: metadata.title, nombreCorto: metadata.shortTitle, mapa: {titulo: metadata.map.title, subtitulo: metadata.map.subtitle, clase: metadata.map.styleToken}, clasificacion: {materia: metadata.classification.subject, tema: metadata.classification.topic, subtema: metadata.classification.subtopic, nivel: metadata.classification.level, dificultad: metadata.classification.difficulty}, narrativa: {ubicacion: metadata.narrative.location, objetivo: metadata.narrative.objective}, tipoActividad: metadata.activity.type, duracionEstimadaMinutos: metadata.activity.durationMinutes, etiquetas: metadata.activity.tags, mensajeAria: payload.presentation.ariaMessage, ejemploProcedimiento: '', unidad: 'opción', handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, generar: generate, contenido: content});
+  }
+
+  internal.createDeclarativeChoiceHandler = function(){ return internal.deepFreeze({handlerId: HANDLER_ID, handlerVersion: HANDLER_VERSION, validateSpec: validateSpec, materialize: materialize}); };
+})();
+
+;
+/* ---- js/runtime/missions/penguin-colonies-handler.js ---- */
+/* CRIOS Runtime Missions - minijuego "Pingüinos a la colonia"
+ *
+ * Los pingüinos llegan deslizándose por el hielo, cada uno con una palabra o un
+ * dato, y el estudiante los manda a la colonia que corresponde antes de que se
+ * pasen. Cada variante recibe una tanda distinta de pingüinos (sorteada con la
+ * semilla). La respuesta esperada es la cantidad de pingüinos de la tanda: se
+ * entrega sola cuando el estudiante los ubica a todos sin pasarse de errores.
+ */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal || typeof internal.validatePublishedMissionSpec !== 'function') throw new Error('Published mission spec module must load first.');
+  var C = internal.constants;
+  var E = C.errorCodes;
+  var HANDLER_ID = 'crios.game.penguin-colonies';
+  var HANDLER_VERSION = '1.0.0';
+  var ACTIVITY = 'minijuego-clasificar';
+
+  function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function finite(value) { return typeof value === 'number' && Number.isFinite(value); }
+  function plainText(value, max) { return nonEmpty(value) && value.length <= (max || C.limits.TEMPLATE_MAX_LENGTH) && !/[<>{}]/.test(value); }
+
+  function validateMetadata(value, issues) {
+    if (!internal.exactKeys(value, ['activity', 'classification', 'map', 'narrative', 'number', 'shortTitle', 'title'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.metadata', 'metadata keys are invalid.'); return; }
+    ['number', 'shortTitle', 'title'].forEach(function(key){ if (!nonEmpty(value[key])) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.' + key, key + ' is required.'); });
+    if (!internal.exactKeys(value.map, ['styleToken', 'subtitle', 'title']) || !nonEmpty(value.map.title) || !nonEmpty(value.map.subtitle) || !/^[a-z][a-z0-9-]*$/.test(value.map.styleToken || '')) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.map', 'map is invalid.');
+    if (!internal.exactKeys(value.classification, ['difficulty', 'level', 'subject', 'subtopic', 'topic']) || !finite(value.classification.difficulty)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.classification', 'classification is invalid.');
+    if (!internal.exactKeys(value.narrative, ['location', 'objective']) || !nonEmpty(value.narrative.location) || !nonEmpty(value.narrative.objective)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.narrative', 'narrative is invalid.');
+    if (!internal.exactKeys(value.activity, ['durationMinutes', 'tags', 'type']) || value.activity.type !== ACTIVITY || !finite(value.activity.durationMinutes) || value.activity.durationMinutes <= 0 || !Array.isArray(value.activity.tags) || value.activity.tags.some(function(tag){ return !nonEmpty(tag); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.activity', 'activity is invalid.');
+  }
+  function validateGame(game, issues) {
+    var path = '$.payload.game';
+    if (!internal.exactKeys(game, ['colonies', 'laneSeconds', 'mistakesAllowed', 'penguins', 'roundSize'])) { add(issues, E.MISSION_PAYLOAD_INVALID, path, 'game keys are invalid.'); return; }
+    var keys = [];
+    if (!Array.isArray(game.colonies) || game.colonies.length < 2 || game.colonies.length > 4) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.colonies', 'There must be 2 to 4 colonies.');
+    else game.colonies.forEach(function(colony, index){
+      if (!internal.exactKeys(colony, ['key', 'label']) || !/^[a-z][a-z0-9-]*$/.test(colony.key || '') || !plainText(colony.label, 40) || keys.indexOf(colony.key) !== -1) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.colonies[' + index + ']', 'Colony is invalid.');
+      else keys.push(colony.key);
+    });
+    if (!Array.isArray(game.penguins) || game.penguins.length < 4 || game.penguins.length > 60) { add(issues, E.MISSION_PAYLOAD_INVALID, path + '.penguins', 'There must be 4 to 60 penguins.'); return; }
+    var texts = {};
+    game.penguins.forEach(function(penguin, index){
+      var p = path + '.penguins[' + index + ']';
+      if (!internal.exactKeys(penguin, ['colony', 'text']) || !plainText(penguin.text, 60) || keys.indexOf(penguin.colony) === -1) add(issues, E.MISSION_PAYLOAD_INVALID, p, 'Penguin is invalid.');
+      else { var t = penguin.text.trim().toLowerCase(); if (texts[t]) add(issues, E.MISSION_PAYLOAD_INVALID, p, 'Penguin text is repeated.'); texts[t] = true; }
+    });
+    keys.forEach(function(key){ if (!game.penguins.some(function(p){ return p.colony === key; })) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.penguins', 'Every colony needs penguins.'); });
+    if (!Number.isInteger(game.roundSize) || game.roundSize < 4 || game.roundSize > game.penguins.length) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.roundSize', 'roundSize must be between 4 and the number of penguins.');
+    if (!Number.isInteger(game.mistakesAllowed) || game.mistakesAllowed < 0 || game.mistakesAllowed > 10) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.mistakesAllowed', 'mistakesAllowed must be 0 to 10.');
+    if (!finite(game.laneSeconds) || game.laneSeconds < 3 || game.laneSeconds > 30) add(issues, E.MISSION_PAYLOAD_INVALID, path + '.laneSeconds', 'laneSeconds must be 3 to 30.');
+  }
+  function validatePresentation(value, issues) {
+    if (!internal.exactKeys(value, ['ariaMessage', 'hint', 'instructions', 'statement']) || ['ariaMessage', 'hint', 'instructions', 'statement'].some(function(k){ return !plainText(value[k]); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.presentation', 'presentation is invalid.');
+  }
+  function validateSpec(spec) {
+    var base = internal.validatePublishedMissionSpec(spec);
+    var issues = base.issues.slice();
+    if (!base.valid) return internal.validationResult(issues);
+    if (spec.handlerId !== HANDLER_ID) add(issues, E.MISSION_HANDLER_NOT_FOUND, '$.handlerId', 'Handler identity does not match.');
+    if (spec.handlerVersion !== HANDLER_VERSION) add(issues, E.MISSION_HANDLER_VERSION_UNSUPPORTED, '$.handlerVersion', 'Handler version does not match.');
+    if (!internal.exactKeys(spec.payload, ['game', 'metadata', 'presentation'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload', 'Payload keys are invalid.'); return internal.validationResult(issues); }
+    validateMetadata(spec.payload.metadata, issues);
+    validateGame(spec.payload.game, issues);
+    validatePresentation(spec.payload.presentation, issues);
+    return internal.validationResult(issues);
+  }
+  function escapeText(value) { return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+  // Sorteo de la tanda: barajado de Fisher-Yates con la semilla, asegurando
+  // al menos un pingüino de cada colonia.
+  function drawRound(game, random) {
+    var order = game.penguins.map(function(_, i){ return i; });
+    for (var i = order.length - 1; i > 0; i -= 1) {
+      var sample = random();
+      if (!finite(sample) || sample < 0 || sample >= 1) { var e = new Error('RNG must return a finite value in [0, 1).'); e.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw e; }
+      var j = Math.floor(sample * (i + 1)); var t = order[i]; order[i] = order[j]; order[j] = t;
+    }
+    var round = order.slice(0, game.roundSize);
+    game.colonies.forEach(function(colony){
+      if (round.some(function(index){ return game.penguins[index].colony === colony.key; })) return;
+      var spare = order.slice(game.roundSize).filter(function(index){ return game.penguins[index].colony === colony.key; })[0];
+      var counts = {}; round.forEach(function(index){ var k = game.penguins[index].colony; counts[k] = (counts[k] || 0) + 1; });
+      for (var r = round.length - 1; r >= 0; r -= 1) { if (counts[game.penguins[round[r]].colony] > 1) { round[r] = spare; break; } }
+    });
+    return round;
+  }
+  function roundContent(game, presentation, indices) {
+    return {
+      text: escapeText(presentation.statement),
+      question: presentation.instructions,
+      svg: '',
+      game: {
+        kind: 'penguin-colonies',
+        colonies: game.colonies.map(function(c){ return {key: c.key, label: c.label}; }),
+        penguins: indices.map(function(index){ return {text: game.penguins[index].text, colony: game.penguins[index].colony}; }),
+        mistakesAllowed: game.mistakesAllowed,
+        laneSeconds: game.laneSeconds
+      }
+    };
+  }
+
+  function materialize(spec) {
+    var validation = validateSpec(spec);
+    if (!validation.valid) { var invalid = new Error(validation.issues[0].message); invalid.code = validation.issues[0].code; throw invalid; }
+    var frozenSpec = internal.deepFreeze(internal.cloneStrict(spec, []));
+    var payload = frozenSpec.payload;
+    var metadata = payload.metadata;
+    function generate(random, variant) {
+      if (typeof random !== 'function') { var rngError = new Error('A seeded RNG function is required.'); rngError.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw rngError; }
+      var round = drawRound(payload.game, random);
+      return internal.deepFreeze({variant: variant, handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, values: {round: round}, expected: round.length, required: [], alternatives: [], hint: payload.presentation.hint});
+    }
+    function content(generated) {
+      var round = generated && generated.values && Array.isArray(generated.values.round) ? generated.values.round : null;
+      if (!round || round.some(function(i){ return !payload.game.penguins[i]; })) { var stateError = new Error('Generated state is invalid.'); stateError.code = E.MISSION_MATERIALIZATION_FAILED; throw stateError; }
+      return internal.deepFreeze(roundContent(payload.game, payload.presentation, round));
+    }
+    return internal.deepFreeze({id: frozenSpec.missionId, numero: metadata.number, titulo: metadata.title, nombreCorto: metadata.shortTitle, mapa: {titulo: metadata.map.title, subtitulo: metadata.map.subtitle, clase: metadata.map.styleToken}, clasificacion: {materia: metadata.classification.subject, tema: metadata.classification.topic, subtema: metadata.classification.subtopic, nivel: metadata.classification.level, dificultad: metadata.classification.difficulty}, narrativa: {ubicacion: metadata.narrative.location, objetivo: metadata.narrative.objective}, tipoActividad: metadata.activity.type, duracionEstimadaMinutos: metadata.activity.durationMinutes, etiquetas: metadata.activity.tags, mensajeAria: payload.presentation.ariaMessage, ejemploProcedimiento: '', unidad: 'pingüinos', handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, generar: generate, contenido: content});
+  }
+
+  internal.createPenguinColoniesHandler = function(){ return internal.deepFreeze({handlerId: HANDLER_ID, handlerVersion: HANDLER_VERSION, validateSpec: validateSpec, materialize: materialize}); };
+  internal.penguinColoniesRound = function(game, random){ return drawRound(game, random); };
+  internal.penguinColoniesContent = function(game, presentation, indices){ return roundContent(game, presentation, indices); };
+})();
+
+;
+/* ---- js/runtime/minigames/penguin-colonies-game.js ---- */
+/* CRIOS — minijuego "Pingüinos a la colonia" (vista en el celular)
+ *
+ * mount(contenedor, juego, opciones) arma la fila de hielo, los botones de las
+ * colonias y los comodines. Los pingüinos cruzan de derecha a izquierda; el
+ * estudiante toca (o aprieta 1-4) la colonia de cada uno antes de que se pase.
+ *  - Acierto: el pingüino entra a su colonia y la fila acelera un poco.
+ *  - Error o pingüino que se pasa: cuenta un error y el pingüino vuelve a la fila.
+ *  - Comodines: Témpano (frena la fila unos segundos) y Brújula (marca la
+ *    colonia del pingüino actual). Cada 4 aciertos seguidos se gana un témpano.
+ * Al ubicar a todos se llama a opciones.onWin(cantidad).
+ */
+(function(root){
+  'use strict';
+
+  var FREEZE_MS = 5000;
+  var STREAK_FOR_FREEZE = 4;
+  var MIN_SPEED_FACTOR = 0.6;
+
+  function el(tag, className, text){
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function createState(game){
+    return {
+      queue: game.penguins.map(function(_, i){ return i; }),
+      placed: 0,
+      mistakes: 0,
+      streak: 0,
+      freezes: 1,
+      compasses: 1,
+      speed: 1,
+      progress: 0,
+      frozenUntil: 0,
+      compassOn: false,
+      over: false,
+      won: false,
+      perColony: {}
+    };
+  }
+
+  // Lógica pura (sin DOM), para poder probarla.
+  function createEngine(game){
+    var state = createState(game);
+    function current(){ return state.queue.length ? game.penguins[state.queue[0]] : null; }
+    function requeue(){ state.queue.push(state.queue.shift()); state.progress = 0; state.compassOn = false; }
+    function fail(reason){
+      state.mistakes += 1; state.streak = 0;
+      if (state.mistakes > game.mistakesAllowed) { state.over = true; return {type: 'lost', reason: reason}; }
+      requeue();
+      return {type: reason};
+    }
+    function choose(colonyKey){
+      if (state.over || state.won || !current()) return {type: 'ignored'};
+      if (current().colony !== colonyKey) return fail('wrong');
+      state.perColony[colonyKey] = (state.perColony[colonyKey] || 0) + 1;
+      state.queue.shift(); state.placed += 1; state.streak += 1; state.progress = 0; state.compassOn = false;
+      state.speed = Math.max(MIN_SPEED_FACTOR, state.speed * 0.96);
+      var earned = false;
+      if (state.streak % STREAK_FOR_FREEZE === 0) { state.freezes += 1; earned = true; }
+      if (!state.queue.length) { state.won = true; return {type: 'won', earnedFreeze: earned}; }
+      return {type: 'right', earnedFreeze: earned};
+    }
+    function tick(deltaMs, now){
+      if (state.over || state.won || !current()) return null;
+      if (now < state.frozenUntil) return null;
+      state.progress += deltaMs / (game.laneSeconds * 1000 * state.speed);
+      if (state.progress >= 1) return fail('missed');
+      return null;
+    }
+    function useFreeze(now){
+      if (state.freezes < 1 || state.over || state.won || now < state.frozenUntil) return false;
+      state.freezes -= 1; state.frozenUntil = now + FREEZE_MS; return true;
+    }
+    function useCompass(){
+      if (state.compasses < 1 || state.over || state.won || state.compassOn) return false;
+      state.compasses -= 1; state.compassOn = true; return true;
+    }
+    function reset(){ state = createState(game); }
+    return {
+      get state(){ return state; },
+      current: current, choose: choose, tick: tick, useFreeze: useFreeze, useCompass: useCompass, reset: reset
+    };
+  }
+
+  function mount(container, game, options){
+    var opts = options || {};
+    var engine = createEngine(game);
+    var raf = 0, last = 0, destroyed = false;
+    container.replaceChildren();
+    var box = el('div', 'pc-game');
+    var status = el('div', 'pc-status');
+    var lane = el('div', 'pc-lane');
+    var penguin = el('div', 'pc-penguin');
+    var body = el('span', 'pc-penguin-body', '🐧');
+    var bubble = el('span', 'pc-bubble');
+    penguin.appendChild(bubble); penguin.appendChild(body);
+    lane.appendChild(penguin);
+    var colonies = el('div', 'pc-colonies');
+    var buttons = {};
+    game.colonies.forEach(function(colony, index){
+      var b = el('button', 'btn secondary pc-colony');
+      b.type = 'button';
+      b.dataset.colony = colony.key;
+      b.appendChild(el('span', 'pc-colony-key', String(index + 1)));
+      b.appendChild(el('span', 'pc-colony-label', colony.label));
+      b.appendChild(el('span', 'pc-colony-count', '0'));
+      b.addEventListener('click', function(){ pick(colony.key); });
+      buttons[colony.key] = b;
+      colonies.appendChild(b);
+    });
+    var tools = el('div', 'pc-tools');
+    var freezeBtn = el('button', 'btn secondary pc-tool'); freezeBtn.type = 'button';
+    var compassBtn = el('button', 'btn secondary pc-tool'); compassBtn.type = 'button';
+    freezeBtn.addEventListener('click', function(){ if (engine.useFreeze(performance.now())) flash('Témpano: la fila se frenó.', 'ok'); render(); });
+    compassBtn.addEventListener('click', function(){ if (engine.useCompass()) flash('Brújula: te marco la colonia.', 'ok'); render(); });
+    tools.appendChild(freezeBtn); tools.appendChild(compassBtn);
+    var message = el('div', 'pc-message');
+    var retry = el('button', 'btn pc-retry', 'Reintentar'); retry.type = 'button'; retry.hidden = true;
+    retry.addEventListener('click', function(){ engine.reset(); retry.hidden = true; message.textContent = ''; message.className = 'pc-message'; last = 0; render(); loop(); });
+    box.appendChild(status); box.appendChild(lane); box.appendChild(colonies); box.appendChild(tools); box.appendChild(message); box.appendChild(retry);
+    container.appendChild(box);
+
+    function flash(text, kind){ message.textContent = text; message.className = 'pc-message show ' + (kind || ''); }
+    function render(){
+      var s = engine.state, now = performance.now();
+      status.textContent = 'En la colonia: ' + s.placed + '/' + game.penguins.length + ' · Errores: ' + s.mistakes + '/' + game.mistakesAllowed;
+      var cur = engine.current();
+      penguin.hidden = !cur || s.over || s.won;
+      if (cur) bubble.textContent = cur.text;
+      penguin.style.left = (90 - Math.min(1, s.progress) * 80) + '%';
+      penguin.classList.toggle('pc-frozen', now < s.frozenUntil);
+      lane.classList.toggle('pc-lane-frozen', now < s.frozenUntil);
+      freezeBtn.textContent = '🧊 Témpano (' + s.freezes + ')';
+      freezeBtn.disabled = s.freezes < 1 || s.over || s.won;
+      compassBtn.textContent = '🧭 Brújula (' + s.compasses + ')';
+      compassBtn.disabled = s.compasses < 1 || s.over || s.won || s.compassOn;
+      Object.keys(buttons).forEach(function(key){
+        buttons[key].classList.toggle('pc-hint', Boolean(s.compassOn && cur && cur.colony === key));
+        buttons[key].querySelector('.pc-colony-count').textContent = String(s.perColony[key] || 0);
+        buttons[key].disabled = s.over || s.won;
+      });
+    }
+    function handle(result){
+      if (!result) return;
+      if (result.type === 'right') flash(result.earnedFreeze ? '¡Bien! Ganaste un témpano.' : '¡Bien!', 'ok');
+      if (result.type === 'wrong') flash('Esa no es su colonia. Vuelve a la fila.', 'bad');
+      if (result.type === 'missed') flash('Se te pasó. Vuelve a la fila.', 'bad');
+      if (result.type === 'lost') { flash('La fila se dispersó. Pedile ayuda a A.R.I.A. y probá otra vez.', 'bad'); retry.hidden = false; }
+      if (result.type === 'won') { flash('¡Todos en su colonia!', 'ok'); if (typeof opts.onWin === 'function') opts.onWin(game.penguins.length); }
+      if (typeof opts.onEvent === 'function') opts.onEvent(result, engine.state);
+    }
+    function pick(key){ handle(engine.choose(key)); render(); }
+    function visible(){ return container.isConnected && container.offsetParent !== null; }
+    function loop(){
+      if (destroyed) return;
+      raf = requestAnimationFrame(function(now){
+        if (destroyed) return;
+        var delta = last ? Math.min(100, now - last) : 0; last = now;
+        if (visible()) handle(engine.tick(delta, now)); else last = 0;
+        render();
+        if (!engine.state.over && !engine.state.won) loop();
+      });
+    }
+    function onKey(event){
+      if (!visible()) return;
+      var index = Number(event.key) - 1;
+      if (Number.isInteger(index) && game.colonies[index]) { event.preventDefault(); pick(game.colonies[index].key); }
+    }
+    document.addEventListener('keydown', onKey);
+    render(); loop();
+    return {
+      engine: engine,
+      destroy: function(){ destroyed = true; cancelAnimationFrame(raf); document.removeEventListener('keydown', onKey); }
+    };
+  }
+
+  root.CRIOS_PENGUIN_COLONIES = Object.freeze({mount: mount, createEngine: createEngine, FREEZE_MS: FREEZE_MS, STREAK_FOR_FREEZE: STREAK_FOR_FREEZE});
+})(typeof window !== 'undefined' ? window : this);
 
 ;
 /* ---- js/runtime/missions/mission-materializer.js ---- */
@@ -4146,7 +4549,7 @@ applyUrlFlags();
 (function(){
   'use strict';
   var internal=window.__CRIOS_RUNTIME_MISSION_INTERNAL__;if(!internal)throw new Error('Mission modules must load first.');var E=internal.constants.errorCodes;
-  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo'];
+  var MATERIALIZED_KEYS=['clasificacion','contenido','duracionEstimadaMinutos','ejemploProcedimiento','etiquetas','generar','handlerId','handlerVersion','id','mapa','mensajeAria','narrativa','nombreCorto','numero','tipoActividad','titulo','unidad'];
   function isMaterializedRuntimeMission(value){return internal.isPlainObject(value)&&internal.exactKeys(value,MATERIALIZED_KEYS)&&typeof value.id==='string'&&value.id.trim()&&typeof value.handlerId==='string'&&typeof value.handlerVersion==='string'&&typeof value.generar==='function'&&typeof value.contenido==='function'&&Object.isFrozen(value);}
   function createMissionMaterializer(options){
     var registry=options&&options.registry;if(!registry||typeof registry.get!=='function')throw new Error('A handler registry is required.');
@@ -4173,11 +4576,272 @@ applyUrlFlags();
   if(!internal||typeof internal.createMissionMaterializer!=='function')throw new Error('Mission materializer must load before API.');
   var defaultRegistry=internal.createRuntimeMissionHandlerRegistry();
   defaultRegistry.register(internal.createDeclarativeAreaHandler());
+  if(typeof internal.createDeclarativeChoiceHandler==='function')defaultRegistry.register(internal.createDeclarativeChoiceHandler());
+  if(typeof internal.createPenguinColoniesHandler==='function')defaultRegistry.register(internal.createPenguinColoniesHandler());
   defaultRegistry.seal();
   function createMissionMaterializer(options){var opts=options&&typeof options==='object'?options:{};return internal.createMissionMaterializer({registry:opts.registry||defaultRegistry});}
   var api={version:'1.0.0',constants:internal.constants,createPublishedMissionSpec:internal.createPublishedMissionSpec,validatePublishedMissionSpec:internal.validatePublishedMissionSpec,isPublishedMissionSpec:internal.isPublishedMissionSpec,createRuntimeMissionHandlerRegistry:internal.createRuntimeMissionHandlerRegistry,createMissionMaterializer:createMissionMaterializer,evaluateExpression:internal.evaluateExpression,isMaterializedRuntimeMission:internal.isMaterializedRuntimeMission,has:function(id,version){return defaultRegistry.has(id,version);},get:function(id,version){return defaultRegistry.get(id,version);},list:function(){return defaultRegistry.list();}};
   window.CRIOS_RUNTIME_MISSION_HANDLERS=internal.deepFreeze(api);
   try{delete window.__CRIOS_RUNTIME_MISSION_INTERNAL__;}catch(ignore){}
+})();
+
+;
+/* ---- js/base/base-layout-model.js ---- */
+/* CRIOS Base Layout — pure model of modules, zones and exercises */
+(function(){
+  'use strict';
+
+  // A base layout organizes the exercises of a campaign as a tree:
+  //   layout -> modules -> zones -> exerciseIds
+  // exerciseIds are the missionIds already published in missionOrder, so the
+  // flat order keeps working for every existing layer (runtime, live room,
+  // results) while new layers can read the tree.
+  //
+  // Zones open when every zone listed in `requires` is completed. Zones with
+  // no requirements are open from the start. A zone is completed when all of
+  // its exercises are completed; a module when all of its zones are.
+
+  const VERSION = '1.0.0';
+  const SCHEMA_VERSION = '1.0';
+  const MAX_ID_LENGTH = 160;
+  const MAX_TITLE_LENGTH = 120;
+  const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+  const LAYOUT_KEYS = Object.freeze(['schemaVersion', 'modules']);
+  const MODULE_KEYS = Object.freeze(['moduleId', 'title', 'zones']);
+  const ZONE_KEYS = Object.freeze(['zoneId', 'title', 'exerciseIds', 'requires']);
+  const ZONE_STATUS = Object.freeze({LOCKED: 'LOCKED', OPEN: 'OPEN', COMPLETED: 'COMPLETED'});
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === null || Object.getPrototypeOf(prototype) === null;
+  }
+
+  function exactKeys(value, expected, label) {
+    if (!isPlainObject(value)) throw new Error(label + ' debe ser un objeto plano.');
+    const actual = Object.keys(value).sort();
+    const wanted = expected.slice().sort();
+    if (actual.length !== wanted.length || actual.some((key, index) => key !== wanted[index])) {
+      throw new Error(label + ' contiene una forma no permitida.');
+    }
+  }
+
+  function freeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach((key) => freeze(value[key]));
+    return Object.freeze(value);
+  }
+
+  function normalizedId(value, label) {
+    if (typeof value !== 'string' || value !== value.trim() || !value || value.length > MAX_ID_LENGTH || !ID_PATTERN.test(value)) {
+      throw new Error(label + ' no es un ID válido.');
+    }
+    return value;
+  }
+
+  function normalizedTitle(value, label) {
+    if (typeof value !== 'string' || !value.trim() || value.length > MAX_TITLE_LENGTH) {
+      throw new Error(label + ' debe ser un título no vacío de hasta ' + MAX_TITLE_LENGTH + ' caracteres.');
+    }
+    return value;
+  }
+
+  function stringArray(value, label) {
+    if (!Array.isArray(value)) throw new Error(label + ' debe ser un arreglo.');
+    return value;
+  }
+
+  // Throws when the layout is invalid. When missionOrder is given, every
+  // exercise must be published and every published mission must appear in
+  // exactly one zone.
+  function validateBaseLayout(layout, missionOrder) {
+    exactKeys(layout, LAYOUT_KEYS, 'BaseLayout');
+    if (layout.schemaVersion !== SCHEMA_VERSION) throw new Error('BaseLayout.schemaVersion no es compatible.');
+    stringArray(layout.modules, 'BaseLayout.modules');
+    if (!layout.modules.length) throw new Error('BaseLayout necesita al menos un módulo.');
+
+    const moduleIds = new Set();
+    const zoneIds = new Set();
+    const exerciseIds = new Set();
+
+    layout.modules.forEach((module, moduleIndex) => {
+      const modulePath = 'modules[' + moduleIndex + ']';
+      exactKeys(module, MODULE_KEYS, modulePath);
+      normalizedId(module.moduleId, modulePath + '.moduleId');
+      normalizedTitle(module.title, modulePath + '.title');
+      if (moduleIds.has(module.moduleId)) throw new Error('moduleId duplicado: ' + module.moduleId);
+      moduleIds.add(module.moduleId);
+      stringArray(module.zones, modulePath + '.zones');
+      if (!module.zones.length) throw new Error(modulePath + ' necesita al menos una zona.');
+
+      const localZones = new Set();
+      module.zones.forEach((zone, zoneIndex) => {
+        const zonePath = modulePath + '.zones[' + zoneIndex + ']';
+        exactKeys(zone, ZONE_KEYS, zonePath);
+        normalizedId(zone.zoneId, zonePath + '.zoneId');
+        normalizedTitle(zone.title, zonePath + '.title');
+        if (zoneIds.has(zone.zoneId)) throw new Error('zoneId duplicado: ' + zone.zoneId);
+        zoneIds.add(zone.zoneId);
+        localZones.add(zone.zoneId);
+        stringArray(zone.exerciseIds, zonePath + '.exerciseIds');
+        if (!zone.exerciseIds.length) throw new Error(zonePath + ' necesita al menos un ejercicio.');
+        zone.exerciseIds.forEach((exerciseId, exerciseIndex) => {
+          normalizedId(exerciseId, zonePath + '.exerciseIds[' + exerciseIndex + ']');
+          if (exerciseIds.has(exerciseId)) throw new Error('El ejercicio ' + exerciseId + ' está en más de una zona.');
+          exerciseIds.add(exerciseId);
+        });
+        stringArray(zone.requires, zonePath + '.requires');
+      });
+
+      // requires: same module, earlier-declared or not, but never itself and acyclic.
+      module.zones.forEach((zone, zoneIndex) => {
+        const zonePath = modulePath + '.zones[' + zoneIndex + ']';
+        const seen = new Set();
+        zone.requires.forEach((required) => {
+          if (required === zone.zoneId) throw new Error(zonePath + ' no puede requerirse a sí misma.');
+          if (!localZones.has(required)) throw new Error(zonePath + ' requiere una zona de otro módulo o inexistente: ' + required);
+          if (seen.has(required)) throw new Error(zonePath + ' repite un requisito: ' + required);
+          seen.add(required);
+        });
+      });
+      assertAcyclic(module);
+      if (!module.zones.some((zone) => zone.requires.length === 0)) {
+        throw new Error(modulePath + ' necesita al menos una zona inicial sin requisitos.');
+      }
+    });
+
+    if (missionOrder !== undefined) {
+      stringArray(missionOrder, 'missionOrder');
+      const published = new Set(missionOrder);
+      exerciseIds.forEach((exerciseId) => {
+        if (!published.has(exerciseId)) throw new Error('El ejercicio ' + exerciseId + ' no está publicado en missionOrder.');
+      });
+      missionOrder.forEach((missionId) => {
+        if (!exerciseIds.has(missionId)) throw new Error('La misión publicada ' + missionId + ' no está en ninguna zona.');
+      });
+    }
+    return layout;
+  }
+
+  function assertAcyclic(module) {
+    const byId = new Map(module.zones.map((zone) => [zone.zoneId, zone]));
+    const state = new Map();
+    function visit(zoneId) {
+      const mark = state.get(zoneId);
+      if (mark === 'done') return;
+      if (mark === 'visiting') throw new Error('Los requisitos de zonas de ' + module.moduleId + ' forman un ciclo.');
+      state.set(zoneId, 'visiting');
+      byId.get(zoneId).requires.forEach(visit);
+      state.set(zoneId, 'done');
+    }
+    module.zones.forEach((zone) => visit(zone.zoneId));
+  }
+
+  function createBaseLayout(input, missionOrder) {
+    const copy = JSON.parse(JSON.stringify(input));
+    validateBaseLayout(copy, missionOrder);
+    return freeze(copy);
+  }
+
+  // Flat exercise order implied by the tree: module order, then zone order,
+  // then exercise order. Studio uses it to build missionOrder.
+  function flattenExerciseOrder(layout) {
+    validateBaseLayout(layout);
+    const order = [];
+    layout.modules.forEach((module) => module.zones.forEach((zone) => zone.exerciseIds.forEach((id) => order.push(id))));
+    return freeze(order);
+  }
+
+  // Compatibility for campaigns published before base layouts existed:
+  // every mission becomes its own module with a single zone.
+  function createLegacyBaseLayout(missionOrder, titles) {
+    stringArray(missionOrder, 'missionOrder');
+    const names = isPlainObject(titles) ? titles : {};
+    const layout = {
+      schemaVersion: SCHEMA_VERSION,
+      modules: missionOrder.map((missionId) => {
+        const title = typeof names[missionId] === 'string' && names[missionId].trim() ? names[missionId].slice(0, MAX_TITLE_LENGTH) : missionId;
+        return {
+          moduleId: missionId,
+          title: title,
+          zones: [{zoneId: missionId + '.zona-1', title: title, exerciseIds: [missionId], requires: []}]
+        };
+      })
+    };
+    return createBaseLayout(layout, missionOrder);
+  }
+
+  // Reads the layout from published content, falling back to the legacy one.
+  function resolveBaseLayout(content) {
+    const source = isPlainObject(content) ? content : {};
+    const manifest = isPlainObject(source.runtimeExecutionManifest) ? source.runtimeExecutionManifest : null;
+    const missionOrder = manifest && Array.isArray(manifest.missionOrder) ? manifest.missionOrder : [];
+    if (source.baseLayout !== undefined) return createBaseLayout(source.baseLayout, missionOrder);
+    const titles = {};
+    (Array.isArray(source.missionSpecs) ? source.missionSpecs : []).forEach((spec) => {
+      const meta = spec && spec.payload && spec.payload.metadata;
+      if (spec && typeof spec.missionId === 'string' && meta && typeof meta.title === 'string') titles[spec.missionId] = meta.title;
+    });
+    return createLegacyBaseLayout(missionOrder, titles);
+  }
+
+  function findModule(layout, moduleId) {
+    const module = layout.modules.find((item) => item.moduleId === moduleId);
+    if (!module) throw new Error('Módulo inexistente: ' + moduleId);
+    return module;
+  }
+
+  // Progress of one module given the exercises the group already solved.
+  function computeModuleProgress(layout, moduleId, completedExerciseIds) {
+    validateBaseLayout(layout);
+    stringArray(completedExerciseIds, 'completedExerciseIds');
+    const module = findModule(layout, moduleId);
+    const solved = new Set(completedExerciseIds);
+    const completedZones = new Set();
+    module.zones.forEach((zone) => {
+      if (zone.exerciseIds.every((id) => solved.has(id))) completedZones.add(zone.zoneId);
+    });
+    const zones = module.zones.map((zone) => {
+      const requirementsMet = zone.requires.every((required) => completedZones.has(required));
+      let status = ZONE_STATUS.LOCKED;
+      if (requirementsMet) status = completedZones.has(zone.zoneId) ? ZONE_STATUS.COMPLETED : ZONE_STATUS.OPEN;
+      return {
+        zoneId: zone.zoneId,
+        status: status,
+        solvedCount: zone.exerciseIds.filter((id) => solved.has(id)).length,
+        exerciseCount: zone.exerciseIds.length
+      };
+    });
+    const openExerciseIds = [];
+    module.zones.forEach((zone, index) => {
+      if (zones[index].status === ZONE_STATUS.OPEN) zone.exerciseIds.forEach((id) => { if (!solved.has(id)) openExerciseIds.push(id); });
+    });
+    return freeze({
+      moduleId: moduleId,
+      completed: zones.every((zone) => zone.status === ZONE_STATUS.COMPLETED),
+      zones: zones,
+      openExerciseIds: openExerciseIds
+    });
+  }
+
+  // True when the exercise belongs to an open zone of the module, so the
+  // player may submit it.
+  function isExerciseAvailable(layout, moduleId, exerciseId, completedExerciseIds) {
+    return computeModuleProgress(layout, moduleId, completedExerciseIds).openExerciseIds.indexOf(exerciseId) >= 0;
+  }
+
+  window.CRIOS_BASE_LAYOUT_MODEL = Object.freeze({
+    VERSION,
+    SCHEMA_VERSION,
+    ZONE_STATUS,
+    validateBaseLayout,
+    createBaseLayout,
+    flattenExerciseOrder,
+    createLegacyBaseLayout,
+    resolveBaseLayout,
+    computeModuleProgress,
+    isExerciseAvailable
+  });
 })();
 
 ;
@@ -4205,6 +4869,7 @@ applyUrlFlags();
     MISSION_MATERIALIZATION_FAILED:'MISSION_MATERIALIZATION_FAILED',
     INVALID_FINAL_EVALUATION:'INVALID_FINAL_EVALUATION',
     INVALID_RESOLVED_CAMPAIGN:'INVALID_RESOLVED_CAMPAIGN',
+    INVALID_BASE_LAYOUT:'INVALID_BASE_LAYOUT',
     RUNTIME_PUBLICATION_RESOLUTION_ERROR:'RUNTIME_PUBLICATION_RESOLUTION_ERROR'
   });
   var CONSTANTS=Object.freeze({
@@ -4292,6 +4957,14 @@ applyUrlFlags();
     var names={};value.adjustments.forEach(function(adjustment,index){var path='$.content.finalEvaluation.adjustments['+index+']';if(!internal.exactKeys(adjustment,['name','operation','values'])||!internal.nonEmpty(adjustment.name)||names[adjustment.name]||['add','subtract'].indexOf(adjustment.operation)<0||!Array.isArray(adjustment.values)||!adjustment.values.length||adjustment.values.some(function(item){return!Number.isFinite(item);}))issues.push(internal.issue(E.INVALID_FINAL_EVALUATION,'Final adjustment is invalid.',path,null));else names[adjustment.name]=true;});
     return issues;
   }
+  // Optional tree of modules and zones. Old publications have none and stay valid.
+  function baseLayoutIssue(content,missionOrder){
+    if(!Object.prototype.hasOwnProperty.call(content,'baseLayout'))return null;
+    var model=window.CRIOS_BASE_LAYOUT_MODEL;
+    if(!model||typeof model.validateBaseLayout!=='function')return internal.issue(E.INVALID_BASE_LAYOUT,'Base layout model is unavailable.','$.content.baseLayout',null);
+    try{model.validateBaseLayout(content.baseLayout,missionOrder);}catch(error){return internal.issue(E.INVALID_BASE_LAYOUT,String(error&&error.message||error),'$.content.baseLayout',null);}
+    return null;
+  }
   function handlerIssue(api,spec,index){
     if(api.has(spec.handlerId,spec.handlerVersion))return null;
     var idExists=api.list().some(function(handler){return handler.handlerId===spec.handlerId;});
@@ -4324,6 +4997,7 @@ applyUrlFlags();
     });
     if(JSON.stringify(required)!==JSON.stringify(manifest.requiredHandlers))issues.push(internal.issue(E.INVALID_EXECUTION_MANIFEST,'requiredHandlers does not match mission specs.','$.content.runtimeExecutionManifest.requiredHandlers',{expected:required,actual:manifest.requiredHandlers}));
     Array.prototype.push.apply(issues,finalEvaluationIssues(content.finalEvaluation));
+    var layoutIssue=baseLayoutIssue(content,manifest.missionOrder);if(layoutIssue)issues.push(layoutIssue);
     return internal.validation(issues.length===0,issues);
   }
   internal.validateFinalEvaluation=finalEvaluationIssues;

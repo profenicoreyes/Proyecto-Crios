@@ -485,6 +485,8 @@
     );
 
     window.CRIOS_STUDIO_RENDERER.render(renderConfig);
+    // Panels outside the renderer (editor de la base) follow the draft through this event.
+    try { document.dispatchEvent(new CustomEvent('crios-studio-rendered')); } catch (ignoreRenderedEvent) {}
   }
 
   function getCampaignLabel(missionId, missions, campaigns, taxonomy){
@@ -557,6 +559,8 @@
     var persistenceApi = window.CRIOS_PUBLICATION_PERSISTENCE;
     var persistenceControllerFactory = window.CRIOS_STUDIO_PERSISTENCE_CONTROLLER;
     var missionCatalog = window.CRIOS_STUDIO_GEOMETRY_AREA_SPEC_CATALOG;
+    // Misiones de los módulos nuevos de la base, después de las cuatro originales.
+    if (missionCatalog && window.CRIOS_STUDIO_BASE_MODULE_SPEC_CATALOG) missionCatalog = window.CRIOS_STUDIO_BASE_MODULE_SPEC_CATALOG.extend(missionCatalog);
     var missionAdapterFactory = window.CRIOS_STUDIO_MISSION_SPEC_ADAPTER;
     var missionControllerFactory = window.CRIOS_STUDIO_MISSION_SPEC_CONTROLLER;
     var studioPublicationApi = null;
@@ -764,7 +768,8 @@
       publication: studioPublicationApi,
       persistence: studioPersistenceApi,
       runtimeLaunch: studioRuntimeLaunchApi,
-      missionSpecs: studioMissionSpecsApi
+      missionSpecs: studioMissionSpecsApi,
+      refresh: function(){ render(missions, campaigns, taxonomy); }
     }));
 
     try { delete window.CRIOS_STUDIO_PUBLICATION_ADAPTER; } catch (ignoreA) {}
@@ -775,6 +780,7 @@
     try { delete window.CRIOS_REMOTE_PUBLICATION_CONTRACT; } catch (ignoreRemoteContract) {}
     try { delete window.CRIOS_STUDIO_PERSISTENCE_CONTROLLER; } catch (ignorePersistence) {}
     try { delete window.CRIOS_STUDIO_GEOMETRY_AREA_SPEC_CATALOG; } catch (ignoreCatalog) {}
+    try { delete window.CRIOS_STUDIO_BASE_MODULE_SPEC_CATALOG; } catch (ignoreBaseCatalog) {}
     try { delete window.CRIOS_STUDIO_MISSION_SPEC_ADAPTER; } catch (ignoreMissionAdapter) {}
     try { delete window.CRIOS_STUDIO_MISSION_SPEC_CONTROLLER; } catch (ignoreMissionController) {}
   });

@@ -7,13 +7,18 @@
   <link rel="stylesheet" href="../css/crios.css">
   <link rel="stylesheet" href="../css/studio.css">
   <link rel="stylesheet" href="../css/studio-publication.css?v=20260802a3001">
+  <link rel="stylesheet" href="../css/teacher-auth.css">
+  <link rel="stylesheet" href="../css/studio-base-editor.css">
 </head>
 <body>
   <div class="app">
     <header class="studio-header panel">
       <h1>CRIOS Studio</h1>
       <p class="small">Entorno docente — Modo vista previa y gestión (fase 1)</p>
+      <div class="studio-header__auth" data-crios-teacher-auth></div>
     </header>
+
+    <section id="myCampaigns" class="panel studio-my-campaigns" aria-live="polite"></section>
 
     <main class="studio-grid">
       <section id="missionBank" class="panel">
@@ -31,6 +36,8 @@
         <div id="campaignSummaryContent">Estado: vacío</div>
       </section>
     </main>
+
+    <section id="baseEditor" class="panel studio-base-editor" aria-live="polite"></section>
   </div>
 
   <script src="../js/curriculum/anep-curriculum-catalog.js"></script>
@@ -41,6 +48,11 @@
   <script src="../js/misiones/matematica/geometria/areas/invernadero.js"></script>
   <script src="../js/misiones/matematica/geometria/areas/banco-hielo.js"></script>
   <script src="../js/misiones/matematica/geometria/areas/hangar-perforacion.js"></script>
+  <script src="../js/base/base-module-missions.js"></script>
+  <script src="../js/base/subject-missions.js"></script>
+  <script src="../js/base/subject-choice-missions.js"></script>
+  <script src="../js/base/subject-game-missions.js"></script>
+  <script src="../js/misiones/matematica/geometria/areas/modulos-base.js"></script>
   <script src="../js/escenarios/registro-escenarios.js"></script>
   <script src="../js/escenarios/antartida.js"></script>
   <script src="../js/escenarios/registro-carga.js"></script>
@@ -79,16 +91,30 @@
   <script src="../js/runtime/missions/safe-expression.js"></script>
   <script src="../js/runtime/missions/mission-handler-registry.js"></script>
   <script src="../js/runtime/missions/declarative-area-handler.js"></script>
+  <script src="../js/runtime/missions/declarative-choice-handler.js"></script>
+  <script src="../js/runtime/missions/penguin-colonies-handler.js"></script>
   <script src="../js/runtime/missions/mission-materializer.js"></script>
   <script src="../js/runtime/missions/mission-handlers-api.js"></script>
+  <script src="../js/base/base-layout-model.js"></script>
+  <script src="../js/base/base-module-catalog.js"></script>
+  <script src="../js/studio/base/studio-base-editor-model.js"></script>
+  <script src="../js/base/class-grouping-model.js"></script>
   <script src="../js/studio/missions/geometry-area-spec-catalog.js"></script>
+  <script src="../js/studio/missions/base-module-spec-catalog.js"></script>
   <script src="../js/studio/missions/studio-mission-spec-adapter.js"></script>
+  <script src="../js/studio/missions/mission-bank-filter.js"></script>
   <script src="../js/studio/render/studio-renderer.js?v=20260812a3003b7c2"></script>
   <script src="../js/studio/publication/studio-publication-adapter.js?v=20260724a2004b"></script>
   <script src="../js/studio/publication/studio-publication-controller.js?v=20260808a3003b2b2a"></script>
   <script src="../js/studio/publication/studio-persistence-controller.js?v=20260725a2005"></script>
   <script src="../js/studio/missions/studio-mission-spec-controller.js"></script>
   <script src="../js/studio/studio.js?v=20260812a3003b7c2"></script>
-  <script src="../js/studio/live-room/studio-live-room-host.js?v=20261216t1"></script>
+  <script src="../js/studio/live-room/studio-live-room-host.js?v=20261218groups"></script>
+  <script src="../js/auth/teacher-auth.js"></script>
+  <script src="../js/auth/teacher-auth-bootstrap.js"></script>
+  <script src="../js/auth/teacher-data-client.js"></script>
+  <script src="../js/studio/teacher/studio-my-campaigns.js"></script>
+  <script src="../js/studio/teacher/studio-teacher-bootstrap.js"></script>
+  <script src="../js/studio/base/studio-base-editor.js"></script>
 </body>
 </html>

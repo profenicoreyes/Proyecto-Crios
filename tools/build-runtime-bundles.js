@@ -40,6 +40,7 @@ const RUNTIME_LAYOUT = Object.freeze([
     'js/live-room/remote/live-room-game-state-contract.js',
     'js/live-room/remote/live-room-client.js',
     'js/live-room/remote/live-room-game-state-client.js',
+    'js/live-room/remote/live-room-groups-client.js',
     'js/live-room/remote/live-room-browser-bootstrap.js',
     'js/live-room/realtime/live-room-realtime-transport.js',
     'js/live-room/realtime/firebase-live-room-realtime-provider.js',
@@ -85,8 +86,12 @@ const RUNTIME_LAYOUT = Object.freeze([
     'js/runtime/missions/safe-expression.js',
     'js/runtime/missions/mission-handler-registry.js',
     'js/runtime/missions/declarative-area-handler.js',
+    'js/runtime/missions/declarative-choice-handler.js',
+    'js/runtime/missions/penguin-colonies-handler.js',
+    'js/runtime/minigames/penguin-colonies-game.js',
     'js/runtime/missions/mission-materializer.js',
     'js/runtime/missions/mission-handlers-api.js',
+    'js/base/base-layout-model.js',
     'js/runtime/publication/runtime-publication-model.js',
     'js/runtime/publication/runtime-publication-validator.js',
     'js/runtime/publication/runtime-publication-resolver.js',
@@ -97,7 +102,10 @@ const RUNTIME_LAYOUT = Object.freeze([
   {file: 'js/crios.js'},
   {bundle: 'runtime-live-room-player', files: [
     'js/runtime/live-room/runtime-live-room-game-state-coordinator.js',
-    'js/runtime/live-room/runtime-live-room-player.js'
+    'js/runtime/live-room/runtime-live-room-player.js',
+    'js/base/base-module-catalog.js',
+    'js/runtime/live-room/runtime-live-room-identity.js',
+    'js/runtime/live-room/runtime-live-room-module-view.js'
   ]}
 ]);
 

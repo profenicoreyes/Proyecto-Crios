@@ -1,0 +1,18 @@
+/* CRIOS Studio — editor de la base (módulos y zonas) */
+.studio-base-editor { max-width: 1226px; width: calc(100% - 24px); box-sizing: border-box; margin: 16px auto; padding: 16px 22px; border-radius: 12px; }
+.studio-base-editor h2 { margin: 0 0 6px; color: var(--ice); font-size: 1.3rem; }
+.studio-base__modules { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin: 10px 0 14px; }
+.studio-base__module { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: rgba(8, 29, 44, .6); }
+.studio-base__module-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.studio-base__module-head strong { flex: 1; font-size: 1.05rem; }
+.studio-base__module-head .btn { padding: 4px 10px; min-width: 0; }
+.studio-base__zone { border-left: 3px solid rgba(91, 215, 255, .45); padding: 6px 0 6px 10px; margin: 8px 0; }
+.studio-base__zone-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.studio-base__zone-title { flex: 1; min-width: 140px; background: #071725; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; font-weight: 700; }
+.studio-base__open { color: var(--muted); font-size: .82rem; }
+.studio-base__badge { color: var(--ok); font-size: .78rem; font-weight: 700; }
+.studio-base__missions { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.studio-base__mission { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.studio-base__move { max-width: 190px; background: #071725; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; font: inherit; font-size: .82rem; }
+.studio-base__message { color: var(--ok); margin: 4px 0; }
+.studio-base__error { color: var(--warn); font-weight: 700; margin: 4px 0; }

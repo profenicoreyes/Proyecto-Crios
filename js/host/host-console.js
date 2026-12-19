@@ -96,6 +96,10 @@
         missionOrder: normalizedMissionOrder(parsed.missionOrder),
         playerHref: text(parsed.playerHref)
       };
+      var model = window.CRIOS_BASE_LAYOUT_MODEL;
+      if (parsed.baseLayout && model && typeof model.validateBaseLayout === 'function') {
+        try { model.validateBaseLayout(parsed.baseLayout); context.baseLayout = parsed.baseLayout; } catch (ignoreLayout) {}
+      }
       return context.roomId && context.participantId && context.campaignId && context.publicationId && context.playerHref ? context : null;
     } catch (ignore) { return null; }
   }
@@ -680,7 +684,7 @@
       var row=document.createElement('div'); row.className='host-participant'; row.dataset.connected=String(p.connected===true);
       var dot=document.createElement('span'); dot.className='host-participant__dot';
       var main=document.createElement('div');
-      var name=document.createElement('div'); name.className='host-participant__name'; name.textContent=p.role==='host'?'Anfitrión':'Jugador '+shortId(p.participantId);
+      var name=document.createElement('div'); name.className='host-participant__name'; name.textContent=p.role==='host'?'Anfitrión':(participantName(p.participantId)||'Jugador '+shortId(p.participantId));
       var meta=document.createElement('div'); meta.className='host-participant__meta'; meta.textContent=(p.connected?'Conectado':'Sin actividad')+(p.role==='host'?' · host':'');
       main.appendChild(name);main.appendChild(meta);
       var role=document.createElement('span');role.className='host-console__chip';role.textContent=p.role==='host'?'HOST':'PLAYER';
@@ -772,6 +776,19 @@
       list.appendChild(row);
     });
   }
+  // Other panels (groups) follow the roster through this event.
+  var STATE_EVENT_NAME='crios-host-console-state';
+  function publishState(state){
+    if(typeof document.dispatchEvent!=='function'||typeof window.CustomEvent!=='function')return;
+    try{document.dispatchEvent(new window.CustomEvent(STATE_EVENT_NAME,{detail:{status:state.status,roster:state.roster}}));}catch(ignore){}
+  }
+
+  // Names that students typed, filled in by the groups panel.
+  function participantName(participantId){
+    var names=window.CRIOS_HOST_PARTICIPANT_NAMES;
+    return names&&typeof names[participantId]==='string'?names[participantId]:'';
+  }
+
   function bootstrap(){
     var live = window.CRIOS_LIVE_ROOM_BROWSER;
     var client = live && live.configured && !live.error ? live.client : null;
@@ -803,6 +820,7 @@
       if(shareButton)shareButton.disabled=!(active&&context&&context.playerHref);
       renderRoster(state.roster);
       renderWaitingRoom(state);
+      publishState(state);
       renderTrend(state.trend);
       renderGameState(state.gameState,context&&context.missionOrder,state.lastGameStateError);
       if (state.lastError) { notice.hidden=false; notice.textContent=state.status==='EXPIRED'?'Esta sesión finalizó por inactividad.':state.lastError.message; }
@@ -841,6 +859,7 @@
     realtimeSignalDebounceMs:REALTIME_SIGNAL_DEBOUNCE_MS,
     realtimeRosterMinGapMs:REALTIME_ROSTER_MIN_GAP_MS,
     contextKey:CONTEXT_KEY,
+    stateEventName:STATE_EVENT_NAME,
     presenceSignalType:PRESENCE_SIGNAL_TYPE,
     gameStateSignalType:GAME_STATE_SIGNAL_TYPE,
     defaultContextStorage:defaultContextStorage,

@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="../css/crios.css">
   <link rel="stylesheet" href="../css/host-console.css?v=20261215waiting">
   <link rel="stylesheet" href="../css/host-game-state.css?v=20260819game-state">
+  <link rel="stylesheet" href="../css/teacher-auth.css">
+  <link rel="stylesheet" href="../css/host-groups.css">
 </head>
 <body>
   <main class="host-console" id="hostConsoleRoot" aria-live="polite">
@@ -20,6 +22,7 @@
         <span class="host-console__status" id="hostConsoleRoomStatus" data-state="loading">Conectando…</span>
         <button class="btn host-console__share-trigger" type="button" id="hostConsoleShareButton" disabled>Compartir</button>
         <a class="btn secondary" href="../studio/" id="hostConsoleBackToStudio">Volver a Studio</a>
+        <span data-crios-teacher-auth></span>
       </div>
     </header>
 
@@ -36,6 +39,8 @@
         <button class="btn" type="button" id="hostConsoleStartGameButton" disabled>Iniciar juego</button>
       </div>
     </section>
+
+    <section class="host-groups panel" id="hostGroupsPanel" aria-label="Grupos y módulos" hidden></section>
 
     <section class="host-console__metrics" aria-label="Resumen de la partida">
       <article class="host-metric host-metric--players panel">
@@ -160,13 +165,21 @@
   <script src="../js/live-room/live-room-game-state-reconciliation.js"></script>
   <script src="../js/live-room/remote/live-room-contract.js?v=20261215waiting"></script>
   <script src="../js/live-room/remote/live-room-game-state-contract.js"></script>
-  <script src="../js/live-room/remote/live-room-client.js?v=20261216t1"></script>
+  <script src="../js/live-room/remote/live-room-client.js?v=20261218groups"></script>
+  <script src="../js/live-room/remote/live-room-groups-client.js"></script>
   <script src="../js/live-room/remote/live-room-game-state-client.js"></script>
   <script src="../js/live-room/remote/live-room-browser-bootstrap.js"></script>
   <script src="../js/live-room/realtime/live-room-realtime-transport.js"></script>
   <script src="../js/live-room/realtime/firebase-live-room-realtime-provider.js"></script>
   <script src="../js/vendor/qrcode-generator/qrcode.js"></script>
+  <script src="../js/base/base-layout-model.js"></script>
   <script src="../js/host/host-share.js?v=20260814a4003d"></script>
-  <script src="../js/host/host-console.js?v=20261215waiting"></script>
+  <script src="../js/host/host-console.js?v=20261218groups"></script>
+  <script src="../js/auth/teacher-auth.js"></script>
+  <script src="../js/auth/teacher-auth-bootstrap.js"></script>
+  <script src="../js/auth/teacher-data-client.js"></script>
+  <script src="../js/base/base-module-catalog.js"></script>
+  <script src="../js/base/class-grouping-model.js"></script>
+  <script src="../js/host/host-groups-panel.js"></script>
 </body>
 </html>

@@ -121,6 +121,7 @@
     }
     missionCopy.notaDocente = '';
     _draft.misiones.push(safeClone(missionCopy));
+    syncBaseLayout();
     return { ok: true };
   }
 
@@ -191,6 +192,50 @@
     const index = _draft.misiones.findIndex(item => item && String(item.id) === mid);
     if (index < 0) return { ok: false, motivo: 'no_encontrado' };
     _draft.misiones.splice(index, 1);
+    syncBaseLayout();
+    return { ok: true };
+  }
+
+  // Base por módulos (opcional). Sin baseLayout la campaña funciona como siempre.
+  function syncBaseLayout() {
+    if (!_draft.baseLayout) return;
+    var editor = window.CRIOS_STUDIO_BASE_EDITOR_MODEL;
+    if (!editor || typeof editor.syncLayout !== 'function') return;
+    var synced = editor.syncLayout(_draft.baseLayout, _draft.misiones || []);
+    if (synced) _draft.baseLayout = synced; else delete _draft.baseLayout;
+  }
+
+  function obtenerBaseLayout() {
+    return _draft.baseLayout ? safeClone(_draft.baseLayout) : null;
+  }
+
+  function establecerBaseLayout(layout) {
+    if (layout === null || layout === undefined) { delete _draft.baseLayout; return { ok: true }; }
+    var model = window.CRIOS_BASE_LAYOUT_MODEL;
+    var order = (_draft.misiones || []).map(function(item){ return String(item.id); });
+    try {
+      if (model && typeof model.validateBaseLayout === 'function') model.validateBaseLayout(safeClone(layout), order);
+    } catch (error) {
+      return { ok: false, motivo: 'base_invalida', detalle: String(error && error.message || error) };
+    }
+    _draft.baseLayout = safeClone(layout);
+    return { ok: true };
+  }
+
+  // Reemplaza el borrador por uno guardado (Mis campañas). Conserva su id
+  // para que publicar de nuevo siga siendo la misma campaña.
+  function cargarBorrador(guardado) {
+    if (!guardado || typeof guardado !== 'object' || Array.isArray(guardado)) return { ok: false, motivo: 'invalido' };
+    if (typeof guardado.id !== 'string' || !guardado.id.trim() || !Array.isArray(guardado.misiones)) return { ok: false, motivo: 'invalido' };
+    var siguiente = Object.assign(safeClone(defaultDraft), safeClone(guardado));
+    siguiente.misiones = siguiente.misiones.filter(function(item){ return item && item.id !== undefined && item.id !== null; });
+    _draft = siguiente;
+    return { ok: true };
+  }
+
+  // Nuevo borrador vacío, con id nuevo.
+  function nuevoBorrador() {
+    _draft = createDraft();
     return { ok: true };
   }
 
@@ -219,6 +264,10 @@
     establecerEvaluacionFinal,
     obtenerEvaluacionFinal,
     configurarCatalogoSpecs,
+    cargarBorrador,
+    nuevoBorrador,
+    obtenerBaseLayout,
+    establecerBaseLayout,
 
     // compatibility
     getCampaign,

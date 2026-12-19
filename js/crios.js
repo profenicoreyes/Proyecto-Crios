@@ -1331,6 +1331,8 @@ function synchronizeLiveRoomGameState(){
 }
 
 function recordCommittedLiveRoomMission(missionId){
+  const identity=window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY_CONTROLLER||null;
+  if(identity&&typeof identity.recordSolved==='function'){try{identity.recordSolved(missionId)}catch(error){}}
   const controller=liveRoomPlayerController();
   if(!controller||typeof controller.recordCommittedMission!=='function') return false;
   try{return controller.recordCommittedMission(missionId)!==false}
@@ -1420,7 +1422,7 @@ function validateFinal(){
     persistSession();
     fb.className='feedback show ok';
     fb.textContent='Coincidencia confirmada. Activando secuencia final…';
-    document.getElementById('finalStatus').innerHTML='<div class="result">100 %</div><h2 style="color:var(--ok)">COMPLEJO ESTABLE</h2><p>Superficie controlada: '+expected+' m²</p>';
+    document.getElementById('finalStatus').innerHTML='<div class="result">100 %</div><h2 style="color:var(--ok)">COMPLEJO ESTABLE</h2><p>'+(campanaDeSuperficies()?'Superficie controlada: '+expected+' m²':'Código de estabilización: '+expected)+'</p>';
     document.getElementById('creditsTotal').textContent=expected;
     traceEvent('persistence:before', {
       storage: 'sessionStorage',
@@ -1635,6 +1637,15 @@ function applyPreparedPublishedCampaign(prepared){
   missionData={};
   hintRegistered={};
   missionOpenedAt={};
+  publishRuntimeBaseSource(metadata);
+}
+
+// The live-room module view reads which missions belong to each module and zone.
+function publishRuntimeBaseSource(metadata){
+  const titles={};
+  misionesActivas.forEach(m=>{if(m&&m.id)titles[m.id]=String(m.titulo||m.nombreCorto||m.id)});
+  window.CRIOS_RUNTIME_BASE_SOURCE=Object.freeze({missionOrder:missionIds.slice(),baseLayout:metadata&&metadata.baseLayout||null,titles});
+  try{document.dispatchEvent(new CustomEvent('crios-runtime-base-source'))}catch(error){}
 }
 
 function selectRuntimePublicationReaders(){
@@ -2010,7 +2021,31 @@ function renderMission(id){
   document.getElementById('question-'+id).textContent=content.question;
   document.getElementById('blueprint-'+id).innerHTML=content.svg;
   document.getElementById('hintText-'+id).innerHTML='<p>'+data.hint+'</p>';
+  if(esMinijuego(definition)) montarMinijuego(id,content);
+  const choices=document.getElementById('choices-'+id);
+  if(choices&&Array.isArray(content.options)){
+    choices.replaceChildren();
+    content.options.forEach((texto,i)=>{
+      const boton=document.createElement('button');
+      boton.type='button';boton.className='btn secondary choice-option';
+      boton.textContent=String.fromCharCode(65+i)+') '+texto;
+      boton.addEventListener('click',()=>{document.getElementById('answer-'+id).value=String(i+1);validateMissionResult(id);});
+      choices.appendChild(boton);
+    });
+  }
 }
+const minijuegosMontados={};
+function esMinijuego(definition){return Boolean(definition&&definition.tipoActividad==='minijuego-clasificar');}
+function montarMinijuego(id,content){
+  const host=document.getElementById('blueprint-'+id);
+  if(host) host.classList.add('minigame-host');
+  const gameHost=host&&(host.querySelector('#game-'+CSS.escape(id))||(()=>{const d=document.createElement('div');d.id='game-'+id;d.className='minigame-stage';host.replaceChildren(d);return d;})());
+  const api=window.CRIOS_PENGUIN_COLONIES;
+  if(!gameHost||!api||!content.game||content.game.kind!=='penguin-colonies') return;
+  if(minijuegosMontados[id]) minijuegosMontados[id].destroy();
+  minijuegosMontados[id]=api.mount(gameHost,content.game,{onWin:(cantidad)=>{document.getElementById('answer-'+id).value=String(cantidad);validateMissionResult(id);}});
+}
+function esOpcionMultiple(definition){return Boolean(definition&&definition.tipoActividad==='opcion-multiple');}
 function missionScreenTemplate(id,definition){
   return `<section id="mission-${id}" class="screen mission">
     <div class="mission-wrap">
@@ -2018,10 +2053,10 @@ function missionScreenTemplate(id,definition){
       <div class="mission-grid"><div class="blueprint panel" id="blueprint-${id}"></div><div class="mission-info panel">
         <div class="brief"><strong>A.R.I.A.:</strong> ${definition.mensajeAria}</div>
         <div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div>
-        <div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
+        ${esMinijuego(definition)?`<div class="procedure-box game-box"><label>MINIJUEGO</label><p class="small">Jugá en el panel de la izquierda. Al ubicar a todos los pingüinos, el módulo queda recuperado.</p><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:esOpcionMultiple(definition)?`<div class="procedure-box choice-box"><label>ELEGÍ LA RESPUESTA</label><p class="small">Tocá la opción que creés correcta.</p><div id="choices-${id}" class="choice-list" role="group" aria-label="Opciones"></div><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:`<div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
           <div class="procedure-row"><input id="procedure-${id}" autocomplete="off" spellcheck="false" placeholder="${definition.ejemploProcedimiento}"><button class="btn" onclick="validateProcedure('${id}')">Verificar procedimiento</button></div>
-          <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en m²"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
-        </div><details id="hint-${id}" onclick="registerHint('${id}')"><summary>Solicitar asistencia de A.R.I.A.</summary><div id="hintText-${id}"></div></details>
+          <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en ${unidadVisible(definition.unidad)}"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
+        </div>`}<details id="hint-${id}" onclick="registerHint('${id}')"><summary>Solicitar asistencia de A.R.I.A.</summary><div id="hintText-${id}"></div></details>
       </div></div>
     </div></section>`;
 }
@@ -2030,7 +2065,8 @@ function setupMissionUI(){
   const modules=document.getElementById('missionMapModules');
   const statusList=document.getElementById('missionStatusList');
   if(screens) screens.innerHTML=missionIds.map(id=>missionScreenTemplate(id,obtenerMision(id))).join('');
-  if(modules) modules.innerHTML=missionIds.map(id=>{const m=obtenerMision(id);return `<button class="module ${m.mapa.clase}" id="card-${id}" onclick="openMission('${id}')"><span class="dot"></span><strong>${m.mapa.titulo||m.titulo}</strong><br><span class="small">${m.mapa.subtitulo}</span></button>`;}).join('');
+  const clases=clasesDeMapa();
+  if(modules) modules.innerHTML=missionIds.map(id=>{const m=obtenerMision(id);return `<button class="module ${clases[id]}" id="card-${id}" onclick="openMission('${id}')"><span class="dot"></span><strong>${m.mapa.titulo||m.titulo}</strong><br><span class="small">${m.mapa.subtitulo}</span></button>`;}).join('');
   if(statusList) statusList.innerHTML=missionIds.map(id=>`<div class="mini" id="mini-${id}">● ${obtenerMision(id).nombreCorto}: sin respuesta</div>`).join('');
   const count=document.getElementById('doneCount');
   if(count) count.textContent='0/'+missionIds.length;
@@ -2080,7 +2116,7 @@ function validateMissionResult(id){
     });
     setTimeout(() => go('map'), CRIOS_CONFIG.missionReturnDelayMs)
   }else if(!isCorrect&&gameFlowResult&&gameFlowResult.status==='FLOW_COMPLETED'&&gameFlowResult.action==='RETRY_MISSION'&&gameFlowResult.target===null){
-    persistSession();fb.className='feedback show bad';fb.textContent='El resultado no coincide con la simulación. Revisá el procedimiento antes de volver a intentarlo.'
+    persistSession();fb.className='feedback show bad';fb.textContent=esOpcionMultiple(obtenerMision(id))?'Esa no es la respuesta. Pedile ayuda a A.R.I.A. y probá con otra opción.':'El resultado no coincide con la simulación. Revisá el procedimiento antes de volver a intentarlo.'
   }else if(gameFlowResult&&gameFlowResult.status==='GAME_OVER'){
     if(rec) rec.answerCorrect=false;
     persistSession();fb.className='feedback show bad';fb.textContent='El resultado no coincide con la simulación. Revisá el procedimiento antes de volver a intentarlo.'
@@ -2107,9 +2143,37 @@ function persistStats(){
   const sessionSaved=persistSession();
   return statsSaved&&sessionSaved;
 }
+const POSICIONES_MAPA=['m-energy','m-green','m-ice','m-hangar','m-fuel','m-comms','m-kitchen','m-lab','m-meteo','m-workshop','m-med','m-dorms'];
+// Cada misión ocupa un lugar propio del mapa: si dos comparten clase o la
+// clase no tiene lugar, la segunda pasa al primer lugar libre.
+function clasesDeMapa(){
+  const usadas=new Set();const salida={};const pendientes=[];
+  missionIds.forEach(id=>{const clase=obtenerMision(id).mapa.clase;if(POSICIONES_MAPA.includes(clase)&&!usadas.has(clase)){usadas.add(clase);salida[id]=clase;}else pendientes.push(id);});
+  pendientes.forEach(id=>{const libre=POSICIONES_MAPA.find(c=>!usadas.has(c));if(libre){usadas.add(libre);salida[id]=libre;}else salida[id]=obtenerMision(id).mapa.clase;});
+  return salida;
+}
+function unidadVisible(unidad){
+  const valor=String(unidad==null?'':unidad).trim();
+  if(!valor||valor==='m2') return 'm²';
+  if(valor==='m3') return 'm³';
+  if(valor==='cm2') return 'cm²';
+  if(valor==='cm3') return 'cm³';
+  if(valor==='km2') return 'km²';
+  return valor;
+}
+function unidadDeMision(id){const mision=obtenerMision(id);return unidadVisible(mision&&mision.unidad);}
+function campanaDeSuperficies(){return missionIds.every(id=>unidadDeMision(id)==='m²');}
+function conUnidad(valor,unidad){if(unidad==='opción')return 'opción '+valor;return unidad==='%'||unidad==='°C'||unidad==='°'?valor+unidad:valor+' '+unidad;}
 function getFinalExpected(){ensureMissionData();return missionIds.reduce((sum,id)=>sum+missionData[id].expected,0)-missionData.adjustMinus+missionData.adjustPlus}
 function renderFinal(){
   ensureMissionData();
+  const finalAnswer=document.getElementById('finalAnswer');
+  if(finalAnswer) finalAnswer.placeholder=campanaDeSuperficies()?'Superficie final':'Código de estabilización';
+  if(!campanaDeSuperficies()){
+    document.getElementById('finalSystems').innerHTML=missionIds.map(id=>obtenerMision(id).nombreCorto.toUpperCase()+' = '+conUnidad(missionData[id].expected,unidadDeMision(id))).join('<br>')+`<br>AJUSTES = −${missionData.adjustMinus} + ${missionData.adjustPlus}`;
+    document.getElementById('finalInstruction').innerHTML=`Sumen los ${missionIds.length} valores recuperados, sin las unidades, para formar el código de estabilización. Luego resten <strong>${missionData.adjustMinus}</strong> por interferencias y agreguen <strong>${missionData.adjustPlus}</strong> de reserva.`;
+    return;
+  }
   document.getElementById('finalSystems').innerHTML=missionIds.map(id=>obtenerMision(id).nombreCorto.toUpperCase()+' = '+missionData[id].expected+' m²').join('<br>')+`<br>AJUSTES = −${missionData.adjustMinus} m² + ${missionData.adjustPlus} m²`;
   document.getElementById('finalInstruction').innerHTML=`Sumen las ${missionIds.length} superficies recuperadas. Luego resten <strong>${missionData.adjustMinus} m²</strong> de corredores aislados y agreguen <strong>${missionData.adjustPlus} m²</strong> de reserva térmica.`;
 }

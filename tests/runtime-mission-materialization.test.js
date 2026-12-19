@@ -113,7 +113,7 @@
   ['energy','greenhouse','ice','hangar'].forEach(function(id,index){
     test(('0'+(85+index)).slice(-3)+' materializa '+id,function(){assert(materialize(id).success);});
   });
-  test('089 forma Runtime exacta',function(){equal(keys(materialize('energy').mission),'clasificacion,contenido,duracionEstimadaMinutos,ejemploProcedimiento,etiquetas,generar,handlerId,handlerVersion,id,mapa,mensajeAria,narrativa,nombreCorto,numero,tipoActividad,titulo');});
+  test('089 forma Runtime exacta',function(){equal(keys(materialize('energy').mission),'clasificacion,contenido,duracionEstimadaMinutos,ejemploProcedimiento,etiquetas,generar,handlerId,handlerVersion,id,mapa,mensajeAria,narrativa,nombreCorto,numero,tipoActividad,titulo,unidad');});
   test('090 mision congelada',function(){assert(frozenDeep(materialize('energy').mission));});
   test('091 identity preservada',function(){equal(materialize('greenhouse').mission.id,'greenhouse');});
   test('092 handler identity preservada',function(){var mission=materialize('ice').mission;equal(mission.handlerId,'crios.geometry.declarative-area');equal(mission.handlerVersion,'1.0.0');});

@@ -1323,5 +1323,552 @@
   else bootstrapUi();
 })();
 
+;
+/* ---- js/base/base-module-catalog.js ---- */
+/* CRIOS Base Module Catalog — the places of the Antarctic base */
+(function(){
+  'use strict';
+
+  // The "place" side of the game: modules of the base and suggested zones.
+  // Exercises live apart (mission specs); Studio puts exercises in zones.
+  // The first four modules match the four original missions, whose ids are
+  // kept in legacyMissionId so old campaigns map to the same place.
+
+  const VERSION = '1.0.0';
+
+  function zone(zoneId, title) { return {zoneId: zoneId, title: title}; }
+  function module(moduleId, title, subtitle, objective, legacyMissionId, zones) {
+    return {moduleId: moduleId, title: title, subtitle: subtitle, objective: objective, legacyMissionId: legacyMissionId, suggestedZones: zones};
+  }
+
+  const MODULES = [
+    module('energia', 'Centro de Energía', 'Calefacción', 'Recuperar la energía que calefacciona la base.', 'energy',
+      [zone('energia.paneles', 'Paneles solares'), zone('energia.generador', 'Generador'), zone('energia.baterias', 'Sala de baterías')]),
+    module('invernadero', 'Invernadero', 'Cultivos', 'Recuperar la superficie de cultivo de alimentos.', 'greenhouse',
+      [zone('invernadero.vivero', 'Vivero'), zone('invernadero.estanque', 'Estanque'), zone('invernadero.semillas', 'Depósito de semillas')]),
+    module('banco-hielo', 'Banco de Hielo', 'Muestras', 'Poner en marcha el banco de muestras de hielo.', 'ice',
+      [zone('banco-hielo.superficie', 'Superficie'), zone('banco-hielo.perforacion', 'Perforación'), zone('banco-hielo.camara', 'Cámara de muestras')]),
+    module('hangar', 'Hangar de Perforación', 'Perforación', 'Despejar el hangar para que el perforador pueda maniobrar.', 'hangar',
+      [zone('hangar.pista', 'Pista'), zone('hangar.taller', 'Taller de motos de nieve'), zone('hangar.deposito', 'Depósito')]),
+    module('comunicaciones', 'Comunicaciones', 'Contacto', 'Restablecer el contacto con el continente.', null,
+      [zone('comunicaciones.antena', 'Antena'), zone('comunicaciones.radio', 'Sala de radio'), zone('comunicaciones.satelite', 'Satélite')]),
+    module('enfermeria', 'Enfermería', 'Salud', 'Dejar lista la enfermería para atender a la dotación.', null,
+      [zone('enfermeria.consultorio', 'Consultorio'), zone('enfermeria.farmacia', 'Farmacia'), zone('enfermeria.aislamiento', 'Aislamiento')]),
+    module('laboratorio', 'Laboratorio', 'Ciencia', 'Reactivar los equipos de investigación.', null,
+      [zone('laboratorio.mesadas', 'Mesadas'), zone('laboratorio.microscopia', 'Microscopía'), zone('laboratorio.archivo', 'Archivo de datos')]),
+    module('meteorologia', 'Estación Meteorológica', 'Clima', 'Volver a pronosticar las tormentas.', null,
+      [zone('meteorologia.torre', 'Torre'), zone('meteorologia.sensores', 'Sensores'), zone('meteorologia.pronostico', 'Sala de pronóstico')]),
+    module('combustible', 'Depósito de Combustible', 'Reservas', 'Asegurar el combustible del invierno.', null,
+      [zone('combustible.tanques', 'Tanques'), zone('combustible.bombeo', 'Bombeo'), zone('combustible.distribucion', 'Distribución')]),
+    module('cocina', 'Cocina y Víveres', 'Alimentos', 'Organizar los víveres de la dotación.', null,
+      [zone('cocina.camara-fria', 'Cámara fría'), zone('cocina.despensa', 'Despensa'), zone('cocina.comedor', 'Comedor')]),
+    module('taller', 'Taller Mecánico', 'Mantenimiento', 'Reparar las máquinas de la base.', null,
+      [zone('taller.herramientas', 'Herramientas'), zone('taller.repuestos', 'Repuestos'), zone('taller.pruebas', 'Banco de pruebas')]),
+    module('dormitorios', 'Dormitorios', 'Descanso', 'Recuperar los dormitorios antes de la noche polar.', null,
+      [zone('dormitorios.habitaciones', 'Habitaciones'), zone('dormitorios.calefaccion', 'Calefacción'), zone('dormitorios.lavanderia', 'Lavandería')])
+  ];
+
+  function freeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach((key) => freeze(value[key]));
+    return Object.freeze(value);
+  }
+
+  const CATALOG = freeze(MODULES);
+
+  function list() { return CATALOG; }
+
+  function get(moduleId) {
+    const found = CATALOG.find((item) => item.moduleId === moduleId);
+    if (!found) {
+      const error = new Error('Módulo desconocido: ' + moduleId);
+      error.code = 'BASE_MODULE_NOT_FOUND';
+      throw error;
+    }
+    return found;
+  }
+
+  function findByLegacyMissionId(missionId) {
+    return CATALOG.find((item) => item.legacyMissionId === missionId) || null;
+  }
+
+  // Missions written for the new modules (js/base/base-module-missions.js).
+  const STARTER_MISSIONS = Object.freeze({
+    comunicaciones: 'comms', enfermeria: 'infirmary', laboratorio: 'lab', meteorologia: 'weather',
+    combustible: 'fuel', cocina: 'kitchen', taller: 'workshop', dormitorios: 'dorms'
+  });
+
+  // The module a mission belongs to by default: the original four by their
+  // legacy id, the new ones by their starter mission.
+  function findByMissionId(missionId) {
+    const legacy = findByLegacyMissionId(missionId);
+    if (legacy) return legacy;
+    const moduleId = Object.keys(STARTER_MISSIONS).find((id) => STARTER_MISSIONS[id] === missionId);
+    return moduleId ? get(moduleId) : null;
+  }
+
+  window.CRIOS_BASE_MODULE_CATALOG = Object.freeze({VERSION, list, get, findByLegacyMissionId, findByMissionId, starterMissions: STARTER_MISSIONS});
+})();
+
+;
+/* ---- js/runtime/live-room/runtime-live-room-identity.js ---- */
+/* CRIOS — Estudiante en la sala: su nombre, su grupo y el módulo que le tocó */
+(function(){
+  'use strict';
+
+  // After joining a room the student says who they are: they pick their name
+  // from the class list the teacher opened, or type it the first time. Then the
+  // badge shows their group and module once the teacher saves the groups.
+
+  var VERSION = '1.0.0';
+  var NAME_KEY = 'crios:player-name';
+  var REFRESH_INTERVAL_MS = 8000;
+  var PLAYER_WAIT_INTERVAL_MS = 1000;
+  var MAX_NAME_LENGTH = 60;
+
+  function text(value){ return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''; }
+  function key(value){ return text(value).toLowerCase(); }
+  function validName(value){
+    var clean = text(value);
+    return clean && clean.length <= MAX_NAME_LENGTH && !/[\u0000-\u001F\u007F<>]/.test(clean) ? clean : '';
+  }
+
+  function defaultNameStore(){
+    var store = null;
+    try { store = window.localStorage || null; } catch (ignore) { store = null; }
+    return {
+      get: function(){ try { return store ? text(store.getItem(NAME_KEY)) : ''; } catch (ignore) { return ''; } },
+      set: function(value){ try { if (store) store.setItem(NAME_KEY, value); } catch (ignore) {} }
+    };
+  }
+
+  // options: {groupsClient, participantId, catalog?, nameStore?, onChange?}
+  function createIdentityController(options){
+    var opts = options || {};
+    var groupsClient = opts.groupsClient;
+    var participantId = text(opts.participantId);
+    var catalog = opts.catalog || null;
+    var nameStore = opts.nameStore || defaultNameStore();
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : function(){};
+    if (!groupsClient || !participantId) throw new Error('groupsClient and participantId are required.');
+
+    var state = {status: 'LOADING', name: '', suggestedName: nameStore.get(), classNames: [], availableNames: [], group: null, busy: false, error: ''};
+    var last = '';
+    var editing = false;
+    var pending = [];
+    function emit(patch){
+      Object.assign(state, patch || {});
+      var snapshot = JSON.stringify(state);
+      if (snapshot !== last) { last = snapshot; onChange(getState()); }
+      return getState();
+    }
+    function getState(){ return JSON.parse(JSON.stringify(state)); }
+
+    function moduleTitle(moduleId){
+      if (!moduleId) return '';
+      try { return catalog ? catalog.get(moduleId).title : moduleId; } catch (ignore) { return moduleId; }
+    }
+
+    async function refresh(){
+      var r = await groupsClient.getGroups();
+      if (!r.success) return emit({error: state.status === 'LOADING' ? '' : state.error});
+      var data = r.data || {};
+      var names = data.names || {};
+      var classNames = Array.isArray(data.classNames) ? data.classNames : [];
+      var taken = {};
+      Object.keys(names).forEach(function(id){ if (id !== participantId) taken[key(names[id])] = true; });
+      var mine = names[participantId] || '';
+      var groups = data.groups && Array.isArray(data.groups.groups) ? data.groups.groups : [];
+      var found = groups.filter(function(g){ return g.participantIds.indexOf(participantId) >= 0; })[0] || null;
+      var group = found ? {
+        groupId: found.groupId,
+        label: found.groupId.replace('grupo-', 'Grupo '),
+        moduleId: found.moduleId || '',
+        moduleTitle: moduleTitle(found.moduleId),
+        members: found.participantIds.filter(function(id){ return id !== participantId; }).map(function(id){ return names[id] || ''; }).filter(Boolean),
+        completedIds: (function(){
+          var entry = data.progress && data.progress[found.groupId];
+          return entry && entry.moduleId === (found.moduleId || '') && Array.isArray(entry.completedIds) ? entry.completedIds : [];
+        })()
+      } : null;
+      if (group && pending.length) setTimeout(flushPending, 0);
+      return emit({
+        status: mine && !editing ? 'READY' : 'NEEDS_NAME',
+        name: mine,
+        classNames: classNames,
+        availableNames: classNames.filter(function(n){ return !taken[key(n)]; }),
+        group: group
+      });
+    }
+
+    async function submitName(value){
+      var name = validName(value);
+      if (!name) return emit({error: 'Escribí tu nombre (hasta 60 letras, sin < ni >).'});
+      if (state.busy) return getState();
+      emit({busy: true, error: ''});
+      var r = await groupsClient.setPlayerName(name);
+      if (!r.success) return emit({busy: false, error: 'No se pudo guardar tu nombre. Probá de nuevo.'});
+      nameStore.set(name);
+      editing = false;
+      emit({busy: false, name: name, suggestedName: name, status: 'READY'});
+      return refresh();
+    }
+
+    // An exercise solved by this student counts for the whole group. Solved
+    // before the teacher saved the groups, it waits until there is a group.
+    async function flushPending(){
+      if (!state.group || !pending.length) return getState();
+      var items = pending.slice();
+      pending = [];
+      var failedItems = [];
+      for (var i = 0; i < items.length; i += 1) {
+        var r = await groupsClient.reportProgress(items[i]);
+        if (!r.success && r.error && r.error.code !== 'INVALID_REQUEST') failedItems.push(items[i]);
+      }
+      pending = failedItems.concat(pending);
+      return refresh();
+    }
+
+    function recordSolved(itemId){
+      var id = text(itemId);
+      if (!id) return false;
+      if (pending.indexOf(id) < 0) pending.push(id);
+      if (state.group) flushPending();
+      return true;
+    }
+
+    function changeName(){ editing = true; return emit({status: 'NEEDS_NAME', error: ''}); }
+
+    return Object.freeze({getState: getState, refresh: refresh, submitName: submitName, changeName: changeName, recordSolved: recordSolved, pendingCount: function(){ return pending.length; }});
+  }
+
+  // ---- DOM ----
+
+  function el(tag, style, content){
+    var node = document.createElement(tag);
+    if (style) node.style.cssText = style;
+    if (content !== undefined) node.textContent = content;
+    return node;
+  }
+  var BUTTON = 'border:1px solid rgba(91,215,255,.7);border-radius:10px;background:#0b2b40;color:#eaf8ff;padding:10px 14px;font:700 15px system-ui,sans-serif;cursor:pointer;';
+
+  function mount(controller){
+    var card = el('div', 'position:fixed;inset:0;z-index:100001;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(2,12,20,.94);color:#eaf8ff;font:500 16px/1.4 system-ui,sans-serif;');
+    card.id = 'runtimeLiveRoomNameCard';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', 'Tu nombre');
+    var badge = el('div', 'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:100000;display:none;max-width:calc(100vw - 20px);padding:8px 14px;border:1px solid rgba(91,215,255,.7);border-radius:999px;background:rgba(4,23,36,.94);color:#dff8ff;font:700 14px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center;');
+    badge.id = 'runtimeLiveRoomGroupBadge';
+    badge.setAttribute('role', 'status');
+    badge.setAttribute('aria-live', 'polite');
+    badge.style.cursor = 'pointer';
+    badge.addEventListener('click', function(){ controller.changeName(); });
+    document.body.appendChild(card);
+    document.body.appendChild(badge);
+    var typing = false;
+
+    function renderCard(state){
+      card.innerHTML = '';
+      var box = el('div', 'width:min(480px,100%);display:flex;flex-direction:column;gap:12px;');
+      box.appendChild(el('div', 'font:800 22px system-ui,sans-serif;', '¿Quién sos?'));
+      var showList = state.availableNames.length && !typing;
+      if (showList) {
+        box.appendChild(el('div', 'opacity:.8;', 'Tocá tu nombre.'));
+        var grid = el('div', 'display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;max-height:55vh;overflow:auto;');
+        state.availableNames.forEach(function(name){
+          var b = el('button', BUTTON, name);
+          b.type = 'button';
+          b.disabled = state.busy;
+          b.addEventListener('click', function(){ controller.submitName(name); });
+          grid.appendChild(b);
+        });
+        box.appendChild(grid);
+        var other = el('button', BUTTON + 'background:transparent;', 'No estoy en la lista');
+        other.type = 'button';
+        other.addEventListener('click', function(){ typing = true; renderCard(controller.getState()); });
+        box.appendChild(other);
+      } else {
+        box.appendChild(el('div', 'opacity:.8;', 'Escribí tu nombre y apellido, así el docente sabe quién sos.'));
+        var input = el('input', 'padding:12px;border-radius:10px;border:1px solid rgba(91,215,255,.7);background:#071725;color:#eaf8ff;font:600 18px system-ui,sans-serif;');
+        input.type = 'text';
+        input.maxLength = MAX_NAME_LENGTH;
+        input.autocomplete = 'name';
+        input.value = state.suggestedName || '';
+        input.setAttribute('aria-label', 'Tu nombre');
+        var send = el('button', BUTTON, state.busy ? 'Guardando…' : 'Listo');
+        send.type = 'button';
+        send.disabled = state.busy;
+        send.addEventListener('click', function(){ controller.submitName(input.value); });
+        input.addEventListener('keydown', function(event){ if (event.key === 'Enter') controller.submitName(input.value); });
+        box.appendChild(input);
+        box.appendChild(send);
+        if (state.availableNames.length) {
+          var back = el('button', BUTTON + 'background:transparent;', 'Volver a la lista');
+          back.type = 'button';
+          back.addEventListener('click', function(){ typing = false; renderCard(controller.getState()); });
+          box.appendChild(back);
+        }
+        setTimeout(function(){ try { input.focus(); } catch (ignore) {} }, 0);
+      }
+      if (state.error) box.appendChild(el('div', 'color:#ffb62e;font-weight:700;', state.error));
+      card.appendChild(box);
+    }
+
+    function render(state){
+      var needsName = state.status === 'NEEDS_NAME';
+      card.style.display = needsName ? 'flex' : 'none';
+      if (needsName) renderCard(state); else typing = false;
+      if (state.status !== 'READY') { badge.style.display = 'none'; return; }
+      var parts = [state.name];
+      if (state.group) {
+        parts.push(state.group.label);
+        if (state.group.moduleTitle) parts.push('Módulo: ' + state.group.moduleTitle);
+      } else {
+        parts.push('esperando tu grupo');
+      }
+      badge.textContent = parts.join(' · ');
+      badge.title = (state.group && state.group.members.length ? 'Con: ' + state.group.members.join(', ') + '. ' : '') + 'Tocá para cambiar tu nombre.';
+      badge.style.display = 'block';
+      badge.dataset.groupId = state.group ? state.group.groupId : '';
+      badge.dataset.moduleId = state.group ? state.group.moduleId : '';
+    }
+    return render;
+  }
+
+  function bootstrap(){
+    var live = window.CRIOS_LIVE_ROOM_BROWSER;
+    if (!live || !live.client || typeof live.client.createGroupsClient !== 'function') return false;
+    var playerApi = window.CRIOS_RUNTIME_LIVE_ROOM_PLAYER;
+    var crios = window.CRIOS || null;
+    if (!playerApi || !playerApi.parseRoomLaunch(window.location && window.location.search || '', crios && crios.runtimeLaunch).requested) return false;
+    var started = false;
+    var ticks = 0;
+    // Waits for the join to finish; gives up after two minutes or on a final error.
+    var waitTimer = setInterval(function(){
+      ticks += 1;
+      if (ticks > 120) { clearInterval(waitTimer); return; }
+      var player = window.CRIOS_RUNTIME_LIVE_ROOM_PLAYER_CONTROLLER;
+      if (!player || typeof player.getState !== 'function') return;
+      var ps = player.getState();
+      if (ps.status === 'INVALID' || ps.status === 'UNAVAILABLE' || ps.status === 'EXPIRED') { clearInterval(waitTimer); return; }
+      if (started || ps.status !== 'ACTIVE' || !ps.participantId || !ps.room) return;
+      started = true;
+      clearInterval(waitTimer);
+      var groupsClient = live.client.createGroupsClient({roomId: ps.room.roomId, participantId: ps.participantId});
+      if (!groupsClient) return;
+      var render = null;
+      var controller = createIdentityController({
+        groupsClient: groupsClient,
+        participantId: ps.participantId,
+        catalog: window.CRIOS_BASE_MODULE_CATALOG || null,
+        onChange: function(state){
+          if (render) render(state);
+          try { document.dispatchEvent(new CustomEvent('crios-live-room-identity', {detail: state})); } catch (ignore) {}
+        }
+      });
+      render = mount(controller);
+      window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY_CONTROLLER = controller;
+      controller.refresh();
+      var refreshTimer = setInterval(function(){
+        var now = player.getState();
+        if (now.status === 'EXPIRED' || now.status === 'ERROR') { clearInterval(refreshTimer); return; }
+        if (document.visibilityState !== 'hidden') controller.refresh();
+      }, REFRESH_INTERVAL_MS);
+    }, PLAYER_WAIT_INTERVAL_MS);
+    return true;
+  }
+
+  window.CRIOS_RUNTIME_LIVE_ROOM_IDENTITY = Object.freeze({version: VERSION, nameKey: NAME_KEY, createIdentityController: createIdentityController, bootstrap: bootstrap});
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootstrap); else bootstrap();
+  }
+})();
+
+;
+/* ---- js/runtime/live-room/runtime-live-room-module-view.js ---- */
+/* CRIOS — En la partida en vivo, cada grupo ve su módulo y sus zonas */
+(function(){
+  'use strict';
+
+  // Once the teacher saves the groups, a student's map shows only the missions
+  // of their group's module. Missions of locked zones stay visible but closed,
+  // and open as the group solves the zones they depend on. Progress is the
+  // group's: what a teammate solves counts for everyone.
+
+  var VERSION = '1.0.0';
+  var MISSION_STATE = Object.freeze({HIDDEN: 'HIDDEN', LOCKED: 'LOCKED', OPEN: 'OPEN', COMPLETED: 'COMPLETED'});
+
+  function resolveLayout(model, source){
+    if (!model || !source || !Array.isArray(source.missionOrder) || !source.missionOrder.length) return null;
+    try {
+      if (source.baseLayout) return model.createBaseLayout(source.baseLayout, source.missionOrder);
+      return model.createLegacyBaseLayout(source.missionOrder, source.titles || {});
+    } catch (ignore) { return null; }
+  }
+
+  // Pure: what each mission of the campaign looks like for this group.
+  // Returns null when there is nothing to restrict (no group or no module yet,
+  // or a module that is not in this campaign).
+  function computeView(model, layout, group, localCompletedIds){
+    if (!model || !layout || !group || !group.moduleId) return null;
+    var module = layout.modules.filter(function(m){ return m.moduleId === group.moduleId; })[0];
+    if (!module) return null;
+    var completed = (Array.isArray(group.completedIds) ? group.completedIds : []).slice();
+    (Array.isArray(localCompletedIds) ? localCompletedIds : []).forEach(function(id){ if (completed.indexOf(id) < 0) completed.push(id); });
+    var progress = model.computeModuleProgress(layout, module.moduleId, completed);
+    var missions = {};
+    layout.modules.forEach(function(m){ m.zones.forEach(function(z){ z.exerciseIds.forEach(function(id){ missions[id] = MISSION_STATE.HIDDEN; }); }); });
+    module.zones.forEach(function(zone, index){
+      var status = progress.zones[index].status;
+      zone.exerciseIds.forEach(function(id){
+        if (completed.indexOf(id) >= 0) missions[id] = MISSION_STATE.COMPLETED;
+        else missions[id] = status === 'LOCKED' ? MISSION_STATE.LOCKED : MISSION_STATE.OPEN;
+      });
+    });
+    return {
+      moduleId: module.moduleId,
+      moduleTitle: module.title,
+      groupLabel: group.label || group.groupId,
+      completed: progress.completed,
+      zones: module.zones.map(function(zone, index){
+        var z = progress.zones[index];
+        return {zoneId: zone.zoneId, title: zone.title, status: z.status, solvedCount: z.solvedCount, exerciseCount: z.exerciseCount};
+      }),
+      missions: missions
+    };
+  }
+
+  // ---- DOM ----
+
+  var LOCK_STYLE_ID = 'crios-module-view-style';
+  function ensureStyle(){
+    if (document.getElementById(LOCK_STYLE_ID)) return;
+    var style = document.createElement('style');
+    style.id = LOCK_STYLE_ID;
+    style.textContent = '.module[data-zone-state="LOCKED"]{opacity:.45;filter:grayscale(.7);cursor:not-allowed}' +
+      '.module[data-zone-state="LOCKED"]:hover{transform:none}' +
+      '.module .crios-lock{display:block;margin-top:4px;font-size:.75rem;color:var(--warn,#ffb62e)}' +
+      '#criosModuleView{margin:0 0 10px;padding:10px 12px;border:1px solid rgba(91,215,255,.45);border-radius:12px;background:rgba(4,23,36,.85);color:#dff8ff;font:600 13px/1.4 system-ui,sans-serif}' +
+      '#criosModuleView strong{font-size:15px}' +
+      '#criosModuleView ol{margin:6px 0 0;padding-left:18px}' +
+      '#criosModuleView li[data-status="COMPLETED"]{color:#9affc6}' +
+      '#criosModuleView li[data-status="LOCKED"]{opacity:.6}' +
+      '#criosModuleView .crios-module-done{margin-top:6px;color:#9affc6;font-weight:800}';
+    document.head.appendChild(style);
+  }
+
+  function applyView(view){
+    var container = document.getElementById('missionMapModules');
+    var panel = document.getElementById('criosModuleView');
+    var finalBtn = document.getElementById('finalBtn');
+    if (!view) {
+      if (panel) panel.remove();
+      if (container) Array.prototype.forEach.call(container.querySelectorAll('.module'), function(card){
+        card.hidden = false; card.style.display = ''; card.disabled = false; delete card.dataset.zoneState;
+        var lock = card.querySelector('.crios-lock'); if (lock) lock.remove();
+      });
+      if (finalBtn) { finalBtn.hidden = false; finalBtn.style.display = ''; }
+      if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[id^="mini-"]'), function(mini){ mini.hidden = false; mini.style.display = ''; });
+      return;
+    }
+    ensureStyle();
+    Object.keys(view.missions).forEach(function(id){
+      var card = document.getElementById('card-' + id);
+      var mini = document.getElementById('mini-' + id);
+      var state = view.missions[id];
+      // Inline display wins over the map's own .module rules.
+      if (mini) { mini.hidden = state === MISSION_STATE.HIDDEN; mini.style.display = mini.hidden ? 'none' : ''; }
+      if (!card) return;
+      card.hidden = state === MISSION_STATE.HIDDEN;
+      card.style.display = card.hidden ? 'none' : '';
+      card.disabled = state === MISSION_STATE.LOCKED;
+      card.dataset.zoneState = state;
+      if (state === MISSION_STATE.COMPLETED) card.classList.add('done');
+      var lock = card.querySelector('.crios-lock');
+      if (state === MISSION_STATE.LOCKED && !lock) {
+        lock = document.createElement('span');
+        lock.className = 'crios-lock';
+        lock.textContent = '🔒 Se abre al completar la zona anterior';
+        card.appendChild(lock);
+      } else if (state !== MISSION_STATE.LOCKED && lock) lock.remove();
+    });
+    // The final protocol is for the whole base; in groups each one finishes its module.
+    if (finalBtn) { finalBtn.hidden = true; finalBtn.style.display = 'none'; }
+    // In the side panel, above the mission list, so the map art stays clear.
+    var anchor = document.getElementById('missionStatusList') || container;
+    if (!panel && anchor && anchor.parentElement) {
+      panel = document.createElement('div');
+      panel.id = 'criosModuleView';
+      panel.setAttribute('role', 'status');
+      anchor.parentElement.insertBefore(panel, anchor);
+    }
+    if (!panel) return;
+    panel.innerHTML = '';
+    var title = document.createElement('strong');
+    title.textContent = view.groupLabel + ' · Módulo: ' + view.moduleTitle;
+    panel.appendChild(title);
+    var list = document.createElement('ol');
+    view.zones.forEach(function(z){
+      var li = document.createElement('li');
+      li.dataset.status = z.status;
+      li.textContent = z.title + ' — ' + (z.status === 'COMPLETED' ? '✓ completa' : z.status === 'LOCKED' ? '🔒 bloqueada' : z.solvedCount + ' de ' + z.exerciseCount);
+      list.appendChild(li);
+    });
+    panel.appendChild(list);
+    if (view.completed) {
+      var done = document.createElement('div');
+      done.className = 'crios-module-done';
+      done.textContent = '¡Tu grupo completó el módulo! Esperá las indicaciones del docente.';
+      panel.appendChild(done);
+    }
+  }
+
+  function bootstrap(){
+    var model = window.CRIOS_BASE_LAYOUT_MODEL;
+    if (!model || typeof document === 'undefined') return false;
+    var group = null;
+    var layout = null;
+    var scheduled = false;
+
+    function localCompleted(){
+      var ids = [];
+      var source = window.CRIOS_RUNTIME_BASE_SOURCE;
+      if (!source) return ids;
+      source.missionOrder.forEach(function(id){
+        var card = document.getElementById('card-' + id);
+        if (card && card.classList.contains('done') && card.dataset.zoneState !== MISSION_STATE.COMPLETED) ids.push(id);
+      });
+      return ids;
+    }
+    function apply(){
+      scheduled = false;
+      if (!layout) layout = resolveLayout(model, window.CRIOS_RUNTIME_BASE_SOURCE);
+      var view = null;
+      try { view = computeView(model, layout, group, localCompleted()); } catch (ignore) { view = null; }
+      applyView(view);
+    }
+    function schedule(){ if (!scheduled) { scheduled = true; setTimeout(apply, 0); } }
+
+    document.addEventListener('crios-live-room-identity', function(event){
+      group = event && event.detail && event.detail.group || null;
+      schedule();
+    });
+    document.addEventListener('crios-runtime-base-source', function(){ layout = null; schedule(); });
+    var container = document.getElementById('missionMapModules');
+    if (container && typeof MutationObserver === 'function') {
+      new MutationObserver(function(records){
+        // Only rebuilt cards matter; our own changes touch attributes, not the list.
+        if (records.some(function(r){ return r.type === 'childList' && r.target === container; })) schedule();
+      }).observe(container, {childList: true});
+    }
+    return true;
+  }
+
+  window.CRIOS_RUNTIME_LIVE_ROOM_MODULE_VIEW = Object.freeze({version: VERSION, MISSION_STATE: MISSION_STATE, resolveLayout: resolveLayout, computeView: computeView, applyView: applyView, bootstrap: bootstrap});
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootstrap); else bootstrap();
+  }
+})();
+
 /* CRIOS bundle runtime-live-room-player (sloppy), generado por tools/build-runtime-bundles.js. No editar a mano.
  * Primer archivo: js/runtime/live-room/runtime-live-room-game-state-coordinator.js */
