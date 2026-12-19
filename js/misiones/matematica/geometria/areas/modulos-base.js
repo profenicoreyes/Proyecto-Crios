@@ -5,7 +5,7 @@
 // publicable) y acá se registran con generar() y contenido() equivalentes.
 (function registrarMisionesDeModulos(){
   const fuentes = typeof window !== 'undefined'
-    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS].filter(Boolean)
+    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS].filter(Boolean)
     : [];
   if (!fuentes.length || typeof REGISTRO_MISIONES === 'undefined') return;
 
@@ -30,7 +30,39 @@
     return `<svg viewBox="0 0 ${escena.width} ${escena.height}">${partes.join('')}</svg>`;
   }
 
+  function escapar(texto){ return String(texto).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function registrarOpcionMultiple(item){
+    const p = item.payload;
+    const m = p.metadata;
+    REGISTRO_MISIONES.registrar({
+      id: item.missionId,
+      numero: m.number,
+      titulo: m.title,
+      nombreCorto: m.shortTitle,
+      mapa: Object.freeze({titulo: m.map.title, subtitulo: m.map.subtitle, clase: m.map.styleToken}),
+      clasificacion: Object.freeze({materia: m.classification.subject, tema: m.classification.topic, subtema: m.classification.subtopic, nivel: m.classification.level, dificultad: m.classification.difficulty}),
+      curriculum: CRIOS_CURRICULUM.createMissionReference(item.curriculumId),
+      narrativa: Object.freeze({ubicacion: m.narrative.location, objetivo: m.narrative.objective}),
+      tipoActividad: m.activity.type,
+      duracionEstimadaMinutos: m.activity.durationMinutes,
+      etiquetas: Object.freeze(m.activity.tags.slice()),
+      modulo: item.moduleId,
+      mensajeAria: p.presentation.ariaMessage,
+      ejemploProcedimiento: '',
+      unidad: 'opción',
+      generar(aleatorio, variante) {
+        const indice = Math.floor(aleatorio() * p.items.length);
+        return {variant: variante, item: indice, expected: p.items[indice].correct, required: [], alternatives: [], hint: p.presentation.hint};
+      },
+      contenido(d) {
+        const pregunta = p.items[d.item];
+        return {text: escapar(pregunta.statement), question: pregunta.question, svg: '', options: pregunta.options.slice()};
+      }
+    });
+  }
+
   fuentes.forEach((fuente) => fuente.list().forEach((item) => {
+    if (item.handlerId === 'crios.choice.declarative') { registrarOpcionMultiple(item); return; }
     const p = item.payload;
     const m = p.metadata;
     REGISTRO_MISIONES.registrar({

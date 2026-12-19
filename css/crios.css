@@ -610,3 +610,5 @@
 #credits .hero>.actions{
   margin-top:14px;
 }
+.choice-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px}
+.choice-option{text-align:left;white-space:normal;text-transform:none;letter-spacing:0;line-height:1.35}

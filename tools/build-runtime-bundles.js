@@ -86,6 +86,7 @@ const RUNTIME_LAYOUT = Object.freeze([
     'js/runtime/missions/safe-expression.js',
     'js/runtime/missions/mission-handler-registry.js',
     'js/runtime/missions/declarative-area-handler.js',
+    'js/runtime/missions/declarative-choice-handler.js',
     'js/runtime/missions/mission-materializer.js',
     'js/runtime/missions/mission-handlers-api.js',
     'js/base/base-layout-model.js',
