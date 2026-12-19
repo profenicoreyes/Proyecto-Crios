@@ -9,35 +9,85 @@
   <link rel="stylesheet" href="../css/studio-publication.css?v=20260802a3001">
   <link rel="stylesheet" href="../css/teacher-auth.css">
   <link rel="stylesheet" href="../css/studio-base-editor.css">
+  <link rel="stylesheet" href="../css/studio-steps.css?v=20261219steps">
 </head>
 <body>
-  <div class="app">
+  <div class="app studio-app">
     <header class="studio-header panel">
-      <h1>CRIOS Studio</h1>
-      <p class="small">Entorno docente — Modo vista previa y gestión (fase 1)</p>
+      <div class="studio-header__brand">
+        <h1>CRIOS Studio</h1>
+        <p class="small">Armá una campaña en cuatro pasos. Empezá por el paso 1.</p>
+      </div>
       <div class="studio-header__auth" data-crios-teacher-auth></div>
     </header>
 
-    <section id="myCampaigns" class="panel studio-my-campaigns" aria-live="polite"></section>
+    <nav class="studio-steps" aria-label="Pasos para armar la campaña">
+      <ol class="studio-steps__list">
+        <li><a class="studio-steps__tab" href="#paso-1" data-step-tab="1"><span class="studio-steps__num">1</span><span class="studio-steps__text"><strong>Elegir misiones</strong><span class="studio-steps__hint" data-step-hint="1"></span></span></a></li>
+        <li><a class="studio-steps__tab" href="#paso-2" data-step-tab="2"><span class="studio-steps__num">2</span><span class="studio-steps__text"><strong>Armar la campaña</strong><span class="studio-steps__hint" data-step-hint="2"></span></span></a></li>
+        <li><a class="studio-steps__tab" href="#paso-3" data-step-tab="3"><span class="studio-steps__num">3</span><span class="studio-steps__text"><strong>Organizar la base</strong><span class="studio-steps__hint" data-step-hint="3"></span></span></a></li>
+        <li><a class="studio-steps__tab" href="#paso-4" data-step-tab="4"><span class="studio-steps__num">4</span><span class="studio-steps__text"><strong>Publicar y jugar</strong><span class="studio-steps__hint" data-step-hint="4"></span></span></a></li>
+      </ol>
+    </nav>
 
-    <main class="studio-grid">
-      <section id="missionBank" class="panel">
-        <h2>Banco de misiones</h2>
-        <div id="missionBankContent">Cargando misiones…</div>
+    <main class="studio-stage">
+      <section class="studio-step" id="paso-1" data-step="1" aria-labelledby="paso-1-titulo">
+        <div class="studio-step__intro">
+          <h2 id="paso-1-titulo">Paso 1 · Elegí las misiones</h2>
+          <p>Buscá por nombre o filtrá por nivel, asignatura y dificultad. Tocá <strong>Agregar</strong> en cada misión que quieras usar. ¿Ya tenés una campaña guardada? Abrila en el paso 2.</p>
+        </div>
+        <section id="missionBank" class="panel studio-step__panel">
+          <h2>Banco de misiones</h2>
+          <div id="missionBankContent">Cargando misiones…</div>
+        </section>
+        <div class="studio-step__footer">
+          <span class="studio-step__status" data-step-status="1"></span>
+          <a class="btn studio-btn studio-step__next" href="#paso-2" data-step-go="2">Seguir: armar la campaña →</a>
+        </div>
       </section>
 
-      <section id="campaignBuilder" class="panel">
-        <h2>Campaña en construcción</h2>
-        <div id="campaignBuilderContent">No hay campaña en construcción.</div>
+      <section class="studio-step" id="paso-2" data-step="2" aria-labelledby="paso-2-titulo">
+        <div class="studio-step__intro">
+          <h2 id="paso-2-titulo">Paso 2 · Armá la campaña</h2>
+          <p>Ponele nombre, elegí el escenario y ordená las misiones. Si iniciaste sesión, guardala en <strong>Mis campañas</strong> para abrirla desde otra computadora.</p>
+        </div>
+        <section id="myCampaigns" class="panel studio-my-campaigns" aria-live="polite"></section>
+        <section id="campaignBuilder" class="panel studio-step__panel">
+          <h2>Misiones de la campaña</h2>
+          <div id="campaignBuilderContent">No hay campaña en construcción.</div>
+        </section>
+        <div class="studio-step__footer">
+          <a class="btn studio-btn secondary" href="#paso-1" data-step-go="1">← Volver a las misiones</a>
+          <a class="btn studio-btn studio-step__next" href="#paso-3" data-step-go="3">Seguir: organizar la base →</a>
+        </div>
       </section>
 
-      <section id="campaignSummary" class="panel">
-        <h2>Resumen de campaña</h2>
-        <div id="campaignSummaryContent">Estado: vacío</div>
+      <section class="studio-step" id="paso-3" data-step="3" aria-labelledby="paso-3-titulo">
+        <div class="studio-step__intro">
+          <h2 id="paso-3-titulo">Paso 3 · Organizá la base <span class="studio-step__optional">opcional</span></h2>
+          <p>Solo hace falta si vas a jugar en grupos: cada grupo recibe un módulo distinto de la base. Si no, podés pasar directo a publicar.</p>
+        </div>
+        <section id="baseEditor" class="panel studio-base-editor studio-step__panel" aria-live="polite"></section>
+        <div class="studio-step__footer">
+          <a class="btn studio-btn secondary" href="#paso-2" data-step-go="2">← Volver a la campaña</a>
+          <a class="btn studio-btn studio-step__next" href="#paso-4" data-step-go="4">Seguir: publicar y jugar →</a>
+        </div>
+      </section>
+
+      <section class="studio-step" id="paso-4" data-step="4" aria-labelledby="paso-4-titulo">
+        <div class="studio-step__intro">
+          <h2 id="paso-4-titulo">Paso 4 · Publicá y jugá</h2>
+          <p>Revisá el resumen y tocá <strong>Publicar versión</strong>. Después abrí la campaña o iniciá una partida en vivo con tu clase.</p>
+        </div>
+        <section id="campaignSummary" class="panel studio-step__panel">
+          <h2>Resumen de campaña</h2>
+          <div id="campaignSummaryContent">Estado: vacío</div>
+        </section>
+        <div class="studio-step__footer">
+          <a class="btn studio-btn secondary" href="#paso-3" data-step-go="3">← Volver a la base</a>
+        </div>
       </section>
     </main>
-
-    <section id="baseEditor" class="panel studio-base-editor" aria-live="polite"></section>
   </div>
 
   <script src="../js/curriculum/anep-curriculum-catalog.js"></script>
@@ -116,5 +166,6 @@
   <script src="../js/studio/teacher/studio-my-campaigns.js"></script>
   <script src="../js/studio/teacher/studio-teacher-bootstrap.js"></script>
   <script src="../js/studio/base/studio-base-editor.js"></script>
+  <script src="../js/studio/studio-steps.js?v=20261219steps"></script>
 </body>
 </html>
