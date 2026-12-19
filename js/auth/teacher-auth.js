@@ -137,6 +137,23 @@
     return Object.freeze({connect: connect, signIn: signIn, signOut: signOut, getIdToken: getIdToken, onChange: onChange, getState: getState});
   }
 
+  // Firebase error codes a teacher can act on, in plain Spanish.
+  var SIGN_IN_MESSAGES = Object.freeze({
+    'auth/operation-not-allowed': 'El inicio con Google no está activado en Firebase (Authentication > Método de acceso > Google).',
+    'auth/configuration-not-found': 'El inicio con Google no está activado en Firebase (Authentication > Método de acceso > Google).',
+    'auth/unauthorized-domain': 'Este sitio no está autorizado en Firebase (Authentication > Configuración > Dominios autorizados).',
+    'auth/popup-blocked': 'El navegador bloqueó la ventana de Google. Permití las ventanas emergentes para este sitio.',
+    'auth/popup-closed-by-user': 'Se cerró la ventana de Google antes de terminar.',
+    'auth/cancelled-popup-request': 'Se cerró la ventana de Google antes de terminar.',
+    'auth/network-request-failed': 'No hay conexión con Google. Revisá internet y probá de nuevo.'
+  });
+
+  function signInErrorMessage(error){
+    var code = error && typeof error.code === 'string' ? error.code : '';
+    if (SIGN_IN_MESSAGES[code]) return SIGN_IN_MESSAGES[code];
+    return 'No se pudo iniciar sesión' + (code ? ' (' + code + ')' : '') + '. Probá de nuevo.';
+  }
+
   // Small sign-in bar: a button when signed out, name and "Salir" when signed in.
   function mountTeacherAuthBar(container, teacherAuth, documentRef){
     var doc = documentRef || window.document;
@@ -176,7 +193,7 @@
       button.disabled = true;
       var action = current.status === STATUS.SIGNED_IN ? teacherAuth.signOut() :
         current.status === STATUS.UNAVAILABLE ? teacherAuth.connect() : teacherAuth.signIn();
-      Promise.resolve(action).catch(function(){ label.textContent = 'No se pudo iniciar sesión. Probá de nuevo.'; })
+      Promise.resolve(action).catch(function(error){ label.textContent = signInErrorMessage(error); })
         .then(function(){ button.disabled = false; });
     });
 
@@ -185,5 +202,5 @@
     return Object.freeze({destroy: function(){ unsubscribe(); container.innerHTML = ''; }});
   }
 
-  window.CRIOS_TEACHER_AUTH = Object.freeze({VERSION: VERSION, STATUS: STATUS, APP_NAME: APP_NAME, createTeacherAuth: createTeacherAuth, mountTeacherAuthBar: mountTeacherAuthBar});
+  window.CRIOS_TEACHER_AUTH = Object.freeze({VERSION: VERSION, STATUS: STATUS, APP_NAME: APP_NAME, createTeacherAuth: createTeacherAuth, signInErrorMessage: signInErrorMessage, mountTeacherAuthBar: mountTeacherAuthBar});
 })();

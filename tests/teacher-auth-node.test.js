@@ -96,6 +96,11 @@ const config = { apiKey: 'k', authDomain: 'd', projectId: 'p', appId: 'a', datab
   try { await closed.signIn(); } catch (error) { rejected = true; }
   ok(rejected && closed.getState().status === 'SIGNED_OUT', 'closed popup rejects and keeps signed out');
 
+  // Sign-in errors are explained in Spanish.
+  ok(/no está activado/.test(api.signInErrorMessage({ code: 'auth/operation-not-allowed' })), 'disabled provider is explained');
+  ok(/Dominios autorizados/.test(api.signInErrorMessage({ code: 'auth/unauthorized-domain' })), 'unauthorized domain is explained');
+  ok(/auth\/other/.test(api.signInErrorMessage({ code: 'auth/other' })), 'unknown code is shown');
+
   console.log((failed ? 'FAIL' : 'PASS') + ' teacher-auth ' + (total - failed) + '/' + total);
   process.exit(failed ? 1 : 0);
 })().catch((error) => { console.error(error); process.exit(1); });
