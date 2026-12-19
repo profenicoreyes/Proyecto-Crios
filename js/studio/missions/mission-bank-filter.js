@@ -2,7 +2,8 @@
 (function(root){
   'use strict';
 
-  var FACETS = ['materia', 'tema', 'subtema', 'nivel', 'grado'];
+  var FACETS = ['etapa', 'grado', 'espacio', 'materia', 'tema', 'subtema', 'nivel'];
+  var EMPTY = { query: '', etapa: '', grado: '', espacio: '', materia: '', tema: '', subtema: '', nivel: '' };
 
   function normalizeText(value) {
     return String(value == null ? '' : value)
@@ -28,6 +29,11 @@
     return { id: 'sin-nivel', label: 'Sin nivel' };
   }
 
+  function gradeEntry(code, grade) {
+    if (code === 'EMS') return { id: 'EMS-' + grade, label: grade + '.º EMS', stage: 'ems', order: 100 + grade };
+    return { id: 'EBI-' + grade, label: grade + '.º grado', stage: grade <= 6 ? 'primaria' : 'ebi', order: grade };
+  }
+
   function describe(mission, taxonomy) {
     var c = (mission && mission.clasificacion) || {};
     var subjects = (taxonomy && taxonomy.materias) || {};
@@ -35,23 +41,33 @@
     var topic = subject && subject.temas ? subject.temas[c.tema] : null;
     var subtopic = topic && topic.subtemas ? topic.subtemas[c.subtema] : null;
     var difficulty = difficultyOf(mission);
-    var grades = mission && mission.curriculum && Array.isArray(mission.curriculum.gradosSugeridos)
-      ? mission.curriculum.gradosSugeridos.map(Number).filter(Number.isFinite)
+    var curriculum = (mission && mission.curriculum) || {};
+    var code = curriculum.nivelCodigo === 'EMS' ? 'EMS' : 'EBI';
+    var grades = Array.isArray(curriculum.gradosSugeridos)
+      ? curriculum.gradosSugeridos.map(Number).filter(Number.isFinite).map(function(g){ return gradeEntry(code, g); })
       : [];
+    var stages = [];
+    grades.forEach(function(g){ if (stages.indexOf(g.stage) === -1) stages.push(g.stage); });
+    var spaces = (taxonomy && taxonomy.espacios) || {};
+    var spaceId = subject && subject.espacio ? subject.espacio : 'sin-espacio';
+    var stageCatalog = (taxonomy && taxonomy.etapas) || {};
     return {
       materia: { id: String(c.materia || 'sin-materia'), label: subject ? subject.etiqueta : String(c.materia || 'Sin asignatura') },
       tema: { id: String(c.tema || 'sin-tema'), label: topic ? topic.etiqueta : String(c.tema || 'Sin tema') },
       subtema: { id: String(c.subtema || 'sin-subtema'), label: subtopic ? subtopic.etiqueta : String(c.subtema || 'Sin contenido') },
+      espacio: { id: spaceId, label: spaces[spaceId] ? spaces[spaceId].etiqueta : 'Sin espacio' },
       dificultad: difficulty,
       nivel: levelOf(taxonomy, difficulty),
       grados: grades,
+      etapas: stages.map(function(id){ return { id: id, label: stageCatalog[id] ? stageCatalog[id].etiqueta : id }; }),
       etiquetas: Array.isArray(mission && mission.etiquetas) ? mission.etiquetas.slice() : []
     };
   }
 
   function matchesFacet(info, facet, value) {
     if (!value) return true;
-    if (facet === 'grado') return info.grados.indexOf(Number(value)) !== -1;
+    if (facet === 'grado') return info.grados.some(function(g){ return g.id === value; });
+    if (facet === 'etapa') return info.etapas.some(function(e){ return e.id === value; });
     return info[facet].id === value;
   }
 
@@ -60,7 +76,7 @@
     if (!q) return true;
     var haystack = [
       mission.nombreCorto, mission.titulo, mission.id,
-      info.materia.label, info.tema.label, info.subtema.label, info.nivel.label
+      info.materia.label, info.tema.label, info.subtema.label, info.nivel.label, info.espacio.label
     ].concat(info.etiquetas.map(function(tag){ return String(tag).replace(/-/g, ' '); }));
     return normalizeText(haystack.join(' ')).indexOf(q) !== -1;
   }
@@ -74,10 +90,25 @@
   }
 
   // Quita filtros que ya no tienen sentido: un tema de otra asignatura, etc.
+  function subjectAllowed(subject, c) {
+    if (!subject) return true;
+    if (c.espacio && subject.espacio !== c.espacio) return false;
+    if (c.etapa && Array.isArray(subject.etapas) && subject.etapas.indexOf(c.etapa) === -1) return false;
+    return true;
+  }
+
+  // Quita filtros que ya no tienen sentido: un tema de otra asignatura, un
+  // grado de otro nivel educativo, una asignatura de otro espacio, etc.
   function normalizeCriteria(criteria, missions, taxonomy) {
-    var c = Object.assign({ query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' }, criteria || {});
+    var c = Object.assign({}, EMPTY, criteria || {});
     var subjects = (taxonomy && taxonomy.materias) || {};
+    if (c.grado && c.etapa) {
+      var parts = String(c.grado).split('-');
+      if (gradeEntry(parts[0], Number(parts[1])).stage !== c.etapa) c.grado = '';
+    }
     var subject = c.materia ? subjects[c.materia] : null;
+    if (c.materia && subject && !subjectAllowed(subject, c)) { c.materia = ''; subject = null; }
+    if (!c.materia) { c.tema = ''; c.subtema = ''; }
     if (c.materia && subject && c.tema && !(subject.temas && subject.temas[c.tema])) { c.tema = ''; c.subtema = ''; }
     var topic = subject && c.tema && subject.temas ? subject.temas[c.tema] : null;
     if (!c.tema) c.subtema = '';
@@ -97,9 +128,7 @@
     missions.forEach(function(mission){
       var info = describe(mission, taxonomy);
       if (!matches(mission, info, criteria, facet)) return;
-      var entries = facet === 'grado'
-        ? info.grados.map(function(g){ return { id: String(g), label: g + '.º grado' }; })
-        : [info[facet]];
+      var entries = facet === 'grado' ? info.grados : facet === 'etapa' ? info.etapas : [info[facet]];
       entries.forEach(function(entry){
         counts[entry.id] = (counts[entry.id] || 0) + 1;
         labels[entry.id] = entry.label;
@@ -128,13 +157,31 @@
       });
     }
 
-    result.materia = build('materia', subjects);
+    var allowedSubjects = {};
+    Object.keys(subjects).forEach(function(id){ if (subjectAllowed(subjects[id], c)) allowedSubjects[id] = subjects[id]; });
+    var stageGrades = {};
+    Object.keys((taxonomy && taxonomy.etapas) || {}).forEach(function(stageId){
+      var stage = taxonomy.etapas[stageId];
+      if (c.etapa && c.etapa !== stageId) return;
+      (stage.grados || []).forEach(function(g){
+        var entry = gradeEntry(stage.nivelCodigo, g);
+        stageGrades[entry.id] = { etiqueta: entry.label, order: entry.order };
+      });
+    });
+
+    result.etapa = build('etapa', (taxonomy && taxonomy.etapas) || {});
+    result.grado = build('grado', stageGrades).sort(function(a, b){
+      var oa = stageGrades[a.id] ? stageGrades[a.id].order : 999;
+      var ob = stageGrades[b.id] ? stageGrades[b.id].order : 999;
+      return oa - ob;
+    });
+    result.espacio = build('espacio', (taxonomy && taxonomy.espacios) || {});
+    result.materia = build('materia', allowedSubjects);
     var subject = c.materia ? subjects[c.materia] : null;
     result.tema = c.materia ? build('tema', subject ? subject.temas : null) : [];
     var topic = subject && c.tema && subject.temas ? subject.temas[c.tema] : null;
     result.subtema = c.tema ? build('subtema', topic ? topic.subtemas : null) : [];
     result.nivel = build('nivel', levels);
-    result.grado = build('grado', null).sort(function(a, b){ return Number(a.id) - Number(b.id); });
     return result;
   }
 
@@ -145,6 +192,7 @@
 
   root.CRIOS_MISSION_BANK_FILTER = Object.freeze({
     facets: FACETS.slice(),
+    emptyCriteria: function(){ return Object.assign({}, EMPTY); },
     describe: describe,
     filter: filter,
     options: facets,

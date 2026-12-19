@@ -38,7 +38,19 @@ const missions = window.REGISTRO_MISIONES.listar();
 
 // Taxonomy
 check(Object.isFrozen(T) && Object.isFrozen(T.materias.matematica.temas), 'taxonomy is frozen');
-equal(Object.keys(T.materias), ['matematica', 'fisica', 'quimica', 'biologia', 'geografia', 'historia', 'lengua', 'ingles'], 'subjects');
+const subjectIds = Object.keys(T.materias);
+check(subjectIds.length >= 25, 'every ANEP subject is listed: ' + subjectIds.length);
+['matematica', 'fisica', 'quimica', 'fisicoQuimica', 'biologia', 'cienciasTierra', 'astronomia', 'lengua', 'literatura', 'ingles', 'portugues',
+  'historia', 'geografia', 'ciudadania', 'filosofia', 'sociologia', 'economia', 'derecho', 'psicologia', 'artesVisuales', 'musica',
+  'educacionFisica', 'computacion', 'tecnologia', 'educacionTecnica'].forEach((id) => check(subjectIds.includes(id), 'subject ' + id));
+subjectIds.forEach((id) => {
+  const s = T.materias[id];
+  check(Boolean(T.espacios[s.espacio]), id + ' belongs to a curricular space');
+  check(Array.isArray(s.etapas) && s.etapas.length > 0 && s.etapas.every((e) => T.etapas[e]), id + ' declares its stages');
+  check(Object.keys(s.temas).length > 0 && Object.values(s.temas).every((t) => Object.keys(t.subtemas).length > 0), id + ' has topics and contents');
+});
+equal(Object.keys(T.espacios).length, 6, 'six curricular spaces');
+equal(Object.keys(T.etapas), ['primaria', 'ebi', 'ems'], 'stages');
 equal(Object.keys(T.materias.matematica.temas), ['numeros', 'algebra', 'geometria', 'estadistica'], 'math topics');
 equal(T.materias.matematica.temas.geometria.subtemas.calculoAreas.etiqueta, 'Cálculo de áreas', 'existing subtopic kept');
 equal(window.obtenerEtiquetaTaxonomia({ materia: 'matematica', tema: 'geometria', subtema: 'calculoAreas' }), { materia: 'Matemática', tema: 'Geometría', subtema: 'Cálculo de áreas' }, 'labels');
@@ -63,7 +75,11 @@ const comms = missions.find((m) => m.id === 'comms');
 const d = F.describe(infirmary, T);
 equal([d.materia.label, d.tema.label, d.subtema.label, d.nivel.label, d.dificultad], ['Matemática', 'Geometría', 'Cálculo de áreas', 'Inicial', 1], 'describe infirmary');
 equal(F.describe(comms, T).nivel.id, 'intermedio', 'comms is intermediate');
-equal(d.grados, [7], 'grades from curriculum');
+equal(d.grados.map((g) => g.id), ['EBI-7'], 'grades from curriculum');
+equal(d.etapas.map((e) => e.id), ['ebi'], 'stage from grade');
+equal(d.espacio.label, 'Científico-matemático', 'space from subject');
+equal(F.describe({ id: 'x', clasificacion: {}, curriculum: { nivelCodigo: 'EMS', gradosSugeridos: [1] } }, T).grados[0], { id: 'EMS-1', label: '1.º EMS', stage: 'ems', order: 101 }, 'EMS grade does not mix with 1st grade');
+equal(F.describe({ id: 'x', clasificacion: {}, curriculum: { nivelCodigo: 'EBI', gradosSugeridos: [4] } }, T).etapas[0].id, 'primaria', 'primary stage');
 equal(F.describe({ id: 'x', clasificacion: {} }, T).materia.label, 'Sin asignatura', 'unclassified mission');
 equal(F.describe({ id: 'x', dificultadNivel: 5, clasificacion: { dificultad: 1 } }, T).nivel.id, 'avanzado', 'view difficulty wins');
 
@@ -73,8 +89,13 @@ equal(F.filter(missions, T, { materia: 'matematica' }).length, 12, 'math');
 equal(F.filter(missions, T, { materia: 'fisica' }).length, 0, 'physics empty');
 equal(F.filter(missions, T, { nivel: 'inicial' }).map((m) => m.id).sort(), missions.filter((m) => m.clasificacion.dificultad <= 2).map((m) => m.id).sort(), 'initial band');
 equal(F.filter(missions, T, { nivel: 'intermedio' }).every((m) => m.clasificacion.dificultad >= 3), true, 'intermediate band');
-equal(F.filter(missions, T, { grado: '7' }).length, 12, 'grade 7');
-equal(F.filter(missions, T, { grado: '9' }).length, 0, 'grade 9');
+equal(F.filter(missions, T, { grado: 'EBI-7' }).length, 12, 'grade 7');
+equal(F.filter(missions, T, { grado: 'EBI-9' }).length, 0, 'grade 9');
+equal(F.filter(missions, T, { grado: 'EMS-1' }).length, 0, 'EMS 1');
+equal(F.filter(missions, T, { etapa: 'ebi' }).length, 12, 'stage ebi');
+equal(F.filter(missions, T, { etapa: 'primaria' }).length, 0, 'stage primaria');
+equal(F.filter(missions, T, { espacio: 'cientificoMatematico' }).length, 12, 'space');
+equal(F.filter(missions, T, { espacio: 'comunicacion' }).length, 0, 'other space');
 equal(F.filter(missions, T, { query: 'circulo' }).length > 0, true, 'query matches tags without accent');
 equal(F.filter(missions, T, { query: 'Enfermeria' }).map((m) => m.id), ['infirmary'], 'query matches name without accent');
 equal(F.filter(missions, T, { query: 'geometría' }).length, 12, 'query matches topic label');
@@ -86,6 +107,10 @@ equal(F.normalizeCriteria({ materia: 'fisica', tema: 'geometria', subtema: 'calc
 equal(F.normalizeCriteria({ materia: 'matematica', tema: 'geometria', subtema: 'ecuaciones' }, missions, T).subtema, '', 'subtopic of other topic dropped');
 equal(F.normalizeCriteria({ materia: 'matematica', subtema: 'calculoAreas' }, missions, T).subtema, '', 'subtopic without topic dropped');
 equal(F.filter(missions, T, { materia: 'fisica', tema: 'geometria' }).length, 0, 'normalized filter');
+equal(F.normalizeCriteria({ espacio: 'comunicacion', materia: 'matematica', tema: 'geometria' }, missions, T).materia, '', 'subject of other space dropped');
+equal(F.normalizeCriteria({ etapa: 'ems', materia: 'fisicoQuimica' }, missions, T).materia, '', 'subject not taught in that stage dropped');
+equal(F.normalizeCriteria({ etapa: 'ems', grado: 'EBI-7' }, missions, T).grado, '', 'grade of other stage dropped');
+equal(F.normalizeCriteria({ etapa: 'ebi', grado: 'EBI-7' }, missions, T).grado, 'EBI-7', 'grade of same stage kept');
 
 // options
 const o = F.options(missions, T, {});
@@ -96,9 +121,17 @@ equal(o.tema, [], 'no topics until a subject is chosen');
 equal(o.subtema, [], 'no contents until a topic is chosen');
 equal(o.nivel.map((x) => x.id), ['inicial', 'intermedio', 'avanzado'], 'levels offered');
 equal(o.nivel.reduce((a, x) => a + x.count, 0), 12, 'levels sum');
-equal(o.grado, [{ id: '7', label: '7.º grado', count: 12 }], 'grades offered');
+equal(o.grado.length, 12, 'grades 1-9 and EMS 1-3 offered');
+equal(o.grado[6], { id: 'EBI-7', label: '7.º grado', count: 12 }, 'grade 7 count');
+equal(o.grado[9].label, '1.º EMS', 'EMS grades after EBI');
+equal(F.options(missions, T, { etapa: 'ebi' }).grado.map((g) => g.id), ['EBI-7', 'EBI-8', 'EBI-9'], 'grades of the chosen stage');
+equal(o.etapa.map((e) => [e.id, e.count]), [['primaria', 0], ['ebi', 12], ['ems', 0]], 'stages offered');
+equal(o.espacio.length, 6, 'spaces offered');
+const oc = F.options(missions, T, { espacio: 'comunicacion' });
+check(oc.materia.every((m) => T.materias[m.id].espacio === 'comunicacion') && oc.materia.some((m) => m.id === 'ingles'), 'subjects of the chosen space');
+check(F.options(missions, T, { etapa: 'ems' }).materia.some((m) => m.id === 'filosofia') && !F.options(missions, T, { etapa: 'primaria' }).materia.some((m) => m.id === 'filosofia'), 'subjects of the chosen stage');
 const om = F.options(missions, T, { materia: 'matematica', nivel: 'inicial' });
-equal(om.tema.map((x) => x.id), ['numeros', 'algebra', 'geometria', 'estadistica'], 'math topics offered');
+equal(om.tema.map((x) => x.id), Object.keys(T.materias.matematica.temas), 'math topics offered');
 equal(om.tema.find((x) => x.id === 'geometria').count, o.nivel.find((x) => x.id === 'inicial').count, 'topic counts respect level');
 equal(om.nivel.reduce((a, x) => a + x.count, 0), 12, 'level counts ignore own facet');
 const ot = F.options(missions, T, { materia: 'matematica', tema: 'geometria' });

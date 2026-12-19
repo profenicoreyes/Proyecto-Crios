@@ -6,7 +6,7 @@
     return document.getElementById(id);
   }
 
-  let bankCriteria = { query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' };
+  let bankCriteria = { query: '', etapa: '', grado: '', espacio: '', materia: '', tema: '', subtema: '', nivel: '' };
 
   function normalizeText(value) {
     return String(value || '')
@@ -26,7 +26,9 @@
     tema: ['Tema', 'Todos los temas'],
     subtema: ['Contenido', 'Todos los contenidos'],
     nivel: ['Dificultad', 'Todas las dificultades'],
-    grado: ['Grado', 'Todos los grados']
+    grado: ['Grado', 'Todos los grados'],
+    etapa: ['Nivel educativo', 'Todos los niveles'],
+    espacio: ['Espacio curricular', 'Todos los espacios']
   };
 
   function buildFilterSelect(facet, choices, value, onChange) {
@@ -116,7 +118,7 @@
         clear.className = 'btn studio-btn mission-filters-clear';
         clear.textContent = 'Limpiar filtros';
         clear.addEventListener('click', () => {
-          bankCriteria = { query: '', materia: '', tema: '', subtema: '', nivel: '', grado: '' };
+          bankCriteria = filterApi.emptyCriteria();
           renderMissionBank(options);
         });
         filters.appendChild(clear);
