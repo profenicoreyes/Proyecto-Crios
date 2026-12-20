@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="../css/studio-publication.css?v=20260802a3001">
   <link rel="stylesheet" href="../css/teacher-auth.css">
   <link rel="stylesheet" href="../css/studio-base-editor.css">
-  <link rel="stylesheet" href="../css/studio-steps.css?v=20261220ruta">
+  <link rel="stylesheet" href="../css/studio-steps.css?v=20261220anep">
 </head>
 <body>
   <div class="app studio-app">
@@ -29,7 +29,7 @@
           <div class="studio-guide__main">
             <div class="studio-step__intro">
               <h2 id="paso-1-titulo">¿Para qué nivel es la campaña?</h2>
-              <p>Cada respuesta achica la lista de misiones. Podés volver a cualquier campamento de la ruta.</p>
+              <p>Según el plan de ANEP (Educación Básica Integrada y Educación Media Superior). Cada respuesta achica la lista de misiones y podés volver a cualquier campamento de la ruta.</p>
             </div>
             <div class="studio-guide__options" data-guide-options="1"></div>
             <p class="studio-guide__aside-link"><a href="#paso-5" data-step-go="5">¿Ya tenés una campaña guardada? Abrila en Campaña →</a></p>
@@ -43,7 +43,7 @@
           <div class="studio-guide__main">
             <div class="studio-step__intro">
               <h2 id="paso-2-titulo">¿Qué grado?</h2>
-              <p>Solo aparecen los grados que tienen misiones.</p>
+              <p>Los grados del ciclo, en orden. Al lado de cada uno ves cuántas misiones hay.</p>
             </div>
             <div class="studio-guide__options" data-guide-options="2"></div>
           </div>
@@ -56,7 +56,7 @@
           <div class="studio-guide__main">
             <div class="studio-step__intro">
               <h2 id="paso-3-titulo">¿Qué asignatura?</h2>
-              <p>O mezclá varias para una campaña interdisciplinaria.</p>
+              <p>Las unidades curriculares del tramo, agrupadas por espacio. También podés mezclar varias.</p>
             </div>
             <div class="studio-guide__options" data-guide-options="3"></div>
           </div>
@@ -206,6 +206,22 @@
   <script src="../js/studio/teacher/studio-my-campaigns.js"></script>
   <script src="../js/studio/teacher/studio-teacher-bootstrap.js"></script>
   <script src="../js/studio/base/studio-base-editor.js"></script>
-  <script src="../js/studio/studio-route.js?v=20261220ruta"></script>
+  <dialog id="studioMissionPreview" class="studio-preview" aria-labelledby="studioMissionPreviewTitle">
+    <div class="studio-preview__panel">
+      <header class="studio-preview__head">
+        <span class="studio-preview__kicker">Vista previa de la misión</span>
+        <h2 id="studioMissionPreviewTitle" data-preview-title></h2>
+        <p class="small" data-preview-meta></p>
+      </header>
+      <div class="studio-preview__body" data-preview-body></div>
+      <footer class="studio-preview__actions">
+        <button type="button" class="btn studio-btn small secondary" data-preview-again>Otra versión</button>
+        <button type="button" class="btn studio-btn small" data-preview-toggle>Agregar a la campaña</button>
+        <button type="button" class="btn studio-btn small secondary" data-preview-close>Cerrar</button>
+      </footer>
+    </div>
+  </dialog>
+  <script src="../js/curriculum/anep-oferta-educativa.js?v=20261220anep"></script>
+  <script src="../js/studio/studio-route.js?v=20261220anep"></script>
 </body>
 </html>
