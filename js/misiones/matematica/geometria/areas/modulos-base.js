@@ -5,7 +5,7 @@
 // publicable) y acá se registran con generar() y contenido() equivalentes.
 (function registrarMisionesDeModulos(){
   const fuentes = typeof window !== 'undefined'
-    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS, window.CRIOS_SUBJECT_GAME_MISSIONS].filter(Boolean)
+    ? [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS, window.CRIOS_SUBJECT_GAME_MISSIONS, window.CRIOS_BANCO_MISIONES].filter(Boolean)
     : [];
   if (!fuentes.length || typeof REGISTRO_MISIONES === 'undefined') return;
 
@@ -36,6 +36,7 @@
     const m = p.metadata;
     REGISTRO_MISIONES.registrar({
       id: item.missionId,
+      banco: item.banco || null,
       numero: m.number,
       titulo: m.title,
       nombreCorto: m.shortTitle,
@@ -80,6 +81,7 @@
     const m = p.metadata;
     REGISTRO_MISIONES.registrar({
       id: item.missionId,
+      banco: item.banco || null,
       numero: m.number,
       titulo: m.title,
       nombreCorto: m.shortTitle,
@@ -117,6 +119,7 @@
     const m = p.metadata;
     REGISTRO_MISIONES.registrar({
       id: item.missionId,
+      banco: item.banco || null,
       numero: m.number,
       titulo: m.title,
       nombreCorto: m.shortTitle,

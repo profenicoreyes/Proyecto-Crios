@@ -229,6 +229,30 @@ body{
 .studio-guide__mission-actions .studio-btn{white-space:nowrap}
 .studio-guide__mission-actions .studio-btn.is-on{border-color:rgba(68,224,139,.6);color:var(--ok);background:rgba(68,224,139,.1)}
 
+/* Tarjeta de juego de cada misión del banco por tema */
+.studio-guide__list--all{margin-top:10px}
+.studio-guide__mission-icon{flex:0 0 auto;width:52px;height:52px;display:grid;place-items:center;font-size:1.9rem;border-radius:14px;background:rgba(120,221,255,.1);border:1px solid rgba(120,221,255,.3)}
+.studio-guide__mission-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.studio-guide__mission-hook{margin:0;font-size:.92rem;line-height:1.4;color:var(--text)}
+.studio-guide__mission-also{margin:0;font-size:.78rem;color:var(--warn,#ffb62e);line-height:1.35}
+.studio-guide__chip{display:inline-block;padding:1px 9px;border-radius:999px;font-size:.72rem;font-weight:700;letter-spacing:.02em;border:1px solid rgba(120,221,255,.45);color:var(--ice);background:rgba(120,221,255,.08)}
+.studio-guide__chip--minijuego{border-color:rgba(68,224,139,.55);color:var(--ok);background:rgba(68,224,139,.1)}
+.studio-guide__chip--preguntas{border-color:rgba(255,182,46,.55);color:#ffcf73;background:rgba(255,182,46,.1)}
+.studio-preview__card{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border-radius:14px;background:linear-gradient(135deg,rgba(120,221,255,.14),rgba(255,182,46,.08));border:1px solid rgba(120,221,255,.35)}
+.studio-preview__icon{flex:0 0 auto;font-size:2.4rem;line-height:1}
+.studio-preview__card-text{display:flex;flex-direction:column;gap:4px;min-width:0}
+.studio-preview__who{font-size:.75rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ice)}
+.studio-preview__hook{margin:0;font-size:1.02rem;font-weight:700;line-height:1.35}
+.studio-preview__aria{margin:0;font-size:.88rem;color:var(--muted)}
+.studio-preview__reward{margin:0;padding:8px 12px;border-radius:10px;background:rgba(255,182,46,.1);border:1px solid rgba(255,182,46,.4);color:#ffcf73}
+.studio-preview__places{font-size:.88rem;color:var(--muted)}
+.studio-preview__places ul{margin:4px 0 0;padding-left:20px}
+@media (max-width:640px){
+  .studio-guide__mission{flex-wrap:wrap}
+  .studio-guide__mission-icon{width:40px;height:40px;font-size:1.4rem}
+  .studio-guide__mission-text{flex-basis:calc(100% - 60px)}
+}
+
 /* ---------- Vista previa de misión ---------- */
 .studio-preview{
   width:min(760px,calc(100vw - 24px));

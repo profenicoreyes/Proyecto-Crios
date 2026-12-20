@@ -1,6 +1,8 @@
 /* CRIOS Studio — ruta de expedición.
- * La campaña se arma recorriendo siete campamentos: nivel, grado, asignatura,
- * misiones, campaña, base y publicar. Cada elección afina la lista de misiones
+ * La campaña se arma recorriendo ocho campamentos: nivel, grado, asignatura,
+ * tema, misiones, campaña, base y publicar. Las misiones salen del banco por
+ * tema (js/banco/banco-misiones.js): una misión puede estar en varias
+ * asignaturas, temas y grados, y aparece en todas esas listas. Cada elección afina la lista de misiones
  * y la ruta de arriba muestra cuánto falta. Se ve un campamento a la vez y la
  * única barra de desplazamiento es la de la página.
  * No cambia los paneles de siempre (banco, campaña, base, publicación): los
@@ -12,19 +14,21 @@
     {id: 1, label: 'Nivel'},
     {id: 2, label: 'Grado'},
     {id: 3, label: 'Asignatura'},
-    {id: 4, label: 'Misiones'},
-    {id: 5, label: 'Campaña'},
-    {id: 6, label: 'Base'},
-    {id: 7, label: 'Publicar'}
+    {id: 4, label: 'Tema'},
+    {id: 5, label: 'Misiones'},
+    {id: 6, label: 'Campaña'},
+    {id: 7, label: 'Base'},
+    {id: 8, label: 'Publicar'}
   ];
   // Posición de cada campamento sobre la ruta, en una caja de 1200 × 200.
-  var POINTS = [[60, 128], [240, 88], [420, 120], [600, 72], [780, 108], [960, 84], [1140, 48]];
+  var POINTS = [[60, 128], [212, 90], [364, 120], [516, 76], [668, 112], [820, 84], [972, 104], [1140, 48]];
   var BASE_SLOTS = 12;
-  var STORAGE_KEY = 'crios-studio-route-v2';
+  var STORAGE_KEY = 'crios-studio-route-v3';
 
   var current = 1;
-  // ciclo: id de ANEP_OFERTA.ciclos; g: {nivelCodigo, grado, tramo}; unit: id de unidad curricular o '*'.
-  var choice = {ciclo: null, g: null, unit: null};
+  // ciclo: id de ANEP_OFERTA.ciclos; g: {nivelCodigo, grado, tramo};
+  // unit: id de unidad curricular o '*'; tema: id de tema del banco o '*'.
+  var choice = {ciclo: null, g: null, unit: null, tema: null};
   var bankOpen = false;
 
   function $(selector, root){ return (root || document).querySelector(selector); }
@@ -50,15 +54,28 @@
   function loadChoice(){
     try {
       var saved = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) || 'null');
-      if (saved && typeof saved === 'object') choice = {ciclo: saved.ciclo || null, g: saved.g || null, unit: saved.unit || null};
+      if (saved && typeof saved === 'object') choice = {ciclo: saved.ciclo || null, g: saved.g || null, unit: saved.unit || null, tema: saved.tema || null};
     } catch (error) { /* sin sesión guardada */ }
   }
   function saveChoice(){
     try { window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(choice)); } catch (error) { /* almacenamiento no disponible */ }
   }
 
-  // ---------- Misiones ----------
+  // ---------- Misiones del banco por tema ----------
+  function bank(){ return window.CRIOS_BANCO_MISIONES || null; }
+  function subjectName(materia){
+    var taxonomy = window.CRIOS_STUDIO_ADAPTER && typeof window.CRIOS_STUDIO_ADAPTER.getTaxonomy === 'function' ? window.CRIOS_STUDIO_ADAPTER.getTaxonomy() : null;
+    var subject = taxonomy && taxonomy.materias ? taxonomy.materias[materia] : null;
+    return subject ? subject.etiqueta : materia;
+  }
+  function topicName(materia, tema){ var b = bank(); var t = b ? b.tema(materia, tema) : null; return t ? t.nombre : tema; }
+  function placementText(u){
+    return subjectName(u.materia) + ' ' + u.grados.map(function(g){ return gradeShort(u.nivel, g); }).join(', ') + ' · ' + topicName(u.materia, u.tema);
+  }
+  function gradeShort(nivelCodigo, grado){ return nivelCodigo === 'EMS' ? grado + '.º EMS' : grado + '.º'; }
+
   var catalog = null;
+  // Solo las misiones del banco nuevo (las que traen su tarjeta de juego y sus ubicaciones).
   function missions(){
     if (catalog) return catalog;
     var adapter = window.CRIOS_STUDIO_ADAPTER;
@@ -66,21 +83,15 @@
     if (!list.length) return [];
     var taxonomy = adapter && typeof adapter.getTaxonomy === 'function' ? adapter.getTaxonomy() : null;
     var filter = window.CRIOS_MISSION_BANK_FILTER;
-    catalog = list.map(function(mission){
-      var curriculum = mission.curriculum || {};
+    catalog = list.filter(function(mission){ return mission.banco && Array.isArray(mission.banco.ubicaciones); }).map(function(mission){
       var info = null;
       try { info = filter && taxonomy ? filter.describe(mission, taxonomy) : null; } catch (error) { info = null; }
-      var grades = Array.isArray(curriculum.gradosSugeridos) ? curriculum.gradosSugeridos.map(Number).filter(Number.isFinite) : [];
-      var nivel = curriculum.nivelCodigo === 'EMS' ? 'EMS' : 'EBI';
       return {
         mission: mission,
         id: mission.id,
-        name: mission.nombreCorto || mission.titulo || mission.id,
-        topic: (mission.mapa && mission.mapa.subtitulo) || (info ? info.tema.label : ''),
-        nivel: nivel,
-        grades: grades,
-        materia: mission.clasificacion && mission.clasificacion.materia ? String(mission.clasificacion.materia) : '',
-        matLabel: info ? info.materia.label : 'Sin asignatura',
+        name: mission.titulo || mission.nombreCorto || mission.id,
+        card: mission.banco,
+        places: mission.banco.ubicaciones,
         level: info && info.nivel ? info.nivel.label : '',
         min: Number(mission.duracionEstimadaMinutos || mission.duracionMinutos || 0)
       };
@@ -88,21 +99,52 @@
     return catalog;
   }
 
-  function inCiclo(m, ciclo){
-    return ciclo.grados.some(function(item){ return item.nivelCodigo === m.nivel && m.grades.indexOf(item.grado) !== -1; });
+  // Una misión entra en la elección si alguna de sus ubicaciones cumple todo a la vez.
+  function placeFits(u, f){
+    if (f.ciclo && !f.ciclo.grados.some(function(item){ return item.nivelCodigo === u.nivel && u.grados.indexOf(item.grado) !== -1; })) return false;
+    if (f.g && !(u.nivel === f.g.nivelCodigo && u.grados.indexOf(f.g.grado) !== -1)) return false;
+    if (f.unit && f.unit.materias.indexOf(u.materia) === -1) return false;
+    if (f.tema && u.tema !== f.tema) return false;
+    return true;
   }
-  function inGrade(m, g){ return m.nivel === g.nivelCodigo && m.grades.indexOf(g.grado) !== -1; }
-  function inUnit(m, unit){ return unit.materias.indexOf(m.materia) !== -1; }
+  function fits(m, f){ return m.places.some(function(u){ return placeFits(u, f); }); }
+  function inCiclo(m, ciclo){ return fits(m, {ciclo: ciclo}); }
+  function inGrade(m, g){ return fits(m, {g: g}); }
 
+  function filters(upTo){
+    return {
+      ciclo: upTo >= 1 ? cicloById(choice.ciclo) : null,
+      g: upTo >= 2 ? gradeInfo() : null,
+      unit: upTo >= 3 && choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null,
+      tema: upTo >= 4 && choice.tema && choice.tema !== '*' ? choice.tema : null
+    };
+  }
   function pool(upTo){
-    var ciclo = cicloById(choice.ciclo);
-    var g = gradeInfo();
-    var unit = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
-    return missions().filter(function(m){
-      return (upTo < 1 || !ciclo || inCiclo(m, ciclo)) &&
-        (upTo < 2 || !g || inGrade(m, g)) &&
-        (upTo < 3 || !unit || inUnit(m, unit));
+    var f = filters(upTo);
+    return missions().filter(function(m){ return fits(m, f); });
+  }
+
+  // Ubicaciones de la misión que no son la elegida: "También en ...".
+  function otherPlaces(m){
+    var f = filters(4);
+    return m.places.filter(function(u){ return !placeFits(u, f); });
+  }
+  function currentPlace(m){
+    var f = filters(4);
+    return m.places.filter(function(u){ return placeFits(u, f); })[0] || m.places[0];
+  }
+
+  // Temas de la asignatura elegida (una unidad curricular puede juntar varias asignaturas).
+  function unitTopics(unit){
+    var b = bank();
+    if (!b || !unit) return [];
+    var out = [];
+    unit.materias.forEach(function(materia){
+      b.temasDe(materia).forEach(function(t){
+        if (!out.some(function(x){ return x.id === t.id; })) out.push({id: t.id, nombre: t.nombre, resumen: t.resumen, materia: materia});
+      });
     });
+    return out;
   }
 
   function draftApi(){ return window.CRIOS_CAMPAIGN_DRAFT || null; }
@@ -162,7 +204,7 @@
       o.ciclos.forEach(function(ciclo){
         var count = missions().filter(function(m){ return inCiclo(m, ciclo); }).length;
         list1.appendChild(row(ciclo.nombre, ciclo.detalle, count, function(){
-          choice = {ciclo: ciclo.id, g: null, unit: null}; saveChoice(); show(2);
+          choice = {ciclo: ciclo.id, g: null, unit: null, tema: null}; saveChoice(); show(2);
         }, choice.ciclo === ciclo.id));
       });
       c1.appendChild(list1);
@@ -178,7 +220,7 @@
         ciclo.grados.forEach(function(g){
           var count = missions().filter(function(m){ return inGrade(m, g); }).length;
           list2.appendChild(row(g.nombre, 'Tramo ' + g.tramo + ' · ' + ciclo.nombre, count, function(){
-            choice.g = {nivelCodigo: g.nivelCodigo, grado: g.grado, tramo: g.tramo}; choice.unit = null; saveChoice(); show(3);
+            choice.g = {nivelCodigo: g.nivelCodigo, grado: g.grado, tramo: g.tramo}; choice.unit = null; choice.tema = null; saveChoice(); show(3);
           }, Boolean(choice.g && choice.g.nivelCodigo === g.nivelCodigo && choice.g.grado === g.grado)));
         });
         c2.appendChild(list2);
@@ -193,7 +235,7 @@
       var byGrade = pool(2);
       var mix = make('ol', 'studio-guide__list');
       mix.appendChild(row('Mezclar asignaturas', 'Todas las misiones de ' + gradeName(g.nivelCodigo, g.grado), byGrade.length, function(){
-        choice.unit = '*'; saveChoice(); show(4);
+        choice.unit = '*'; choice.tema = '*'; saveChoice(); show(5);
       }, choice.unit === '*'));
       c3.appendChild(mix);
       // Las unidades curriculares del tramo, agrupadas por espacio y en orden alfabético.
@@ -204,37 +246,80 @@
         c3.appendChild(make('h3', 'studio-guide__group', o.espacios[espacio]));
         var list3 = make('ol', 'studio-guide__list');
         group.forEach(function(unit){
-          var subset = byGrade.filter(function(m){ return inUnit(m, unit); });
+          var subset = byGrade.filter(function(m){ return fits(m, {g: g, unit: unit}); });
           list3.appendChild(row(unit.nombre, '', subset.length, function(){
-            var empty = draftMissions().length === 0;
-            choice.unit = unit.id; saveChoice();
-            // Con la campaña vacía, las misiones de la asignatura ya quedan elegidas.
-            if (empty) addMissions(pool(3));
+            choice.unit = unit.id; choice.tema = null; saveChoice();
             show(4);
           }, choice.unit === unit.id));
         });
         c3.appendChild(list3);
       });
     }
+
+    var c4 = $('[data-guide-options="4"]');
+    if (c4) {
+      c4.innerHTML = '';
+      if (!g) { c4.appendChild(make('p', 'studio-guide__empty', 'Primero elegí el grado y la asignatura.')); return; }
+      if (choice.unit === '*') {
+        c4.appendChild(make('p', 'studio-guide__empty', 'Elegiste mezclar asignaturas: van todas las misiones del grado, de todos los temas.'));
+        var go = make('ol', 'studio-guide__list');
+        go.appendChild(row('Ver las misiones', gradeName(g.nivelCodigo, g.grado), pool(3).length, function(){ show(5); }, true));
+        c4.appendChild(go);
+        return;
+      }
+      var unit = choice.unit ? unitById(choice.unit) : null;
+      if (!unit) { c4.appendChild(make('p', 'studio-guide__empty', 'Primero elegí la asignatura.')); return; }
+      var byUnit = pool(3);
+      var topics = unitTopics(unit);
+      var several = unit.materias.filter(function(materia){ return topics.some(function(t){ return t.materia === materia; }); }).length > 1;
+      var list4 = make('ol', 'studio-guide__list');
+      topics.map(function(t){ return {t: t, count: byUnit.filter(function(m){ return fits(m, {g: g, unit: unit, tema: t.id}); }).length}; })
+        .sort(function(a, b){ return (b.count ? 1 : 0) - (a.count ? 1 : 0) || a.t.nombre.localeCompare(b.t.nombre, 'es'); })
+        .forEach(function(entry){
+          var t = entry.t;
+          list4.appendChild(row(t.nombre, (several ? subjectName(t.materia) + ' · ' : '') + t.resumen, entry.count, function(){ pickTopic(t.id); }, choice.tema === t.id));
+        });
+      if (!topics.length) c4.appendChild(make('p', 'studio-guide__empty', 'Esta asignatura todavía no tiene temas en el banco.'));
+      c4.appendChild(list4);
+      var all = make('ol', 'studio-guide__list studio-guide__list--all');
+      all.appendChild(row('Todos los temas', 'Todas las misiones de ' + unit.nombre + ' para ' + gradeName(g.nivelCodigo, g.grado), byUnit.length, function(){ pickTopic('*'); }, choice.tema === '*'));
+      c4.appendChild(all);
+    }
   }
 
-  // ---------- Campamento 4: misiones con vista previa ----------
+  function pickTopic(id){
+    var empty = draftMissions().length === 0;
+    choice.tema = id; saveChoice();
+    // Con la campaña vacía, las misiones del tema ya quedan elegidas.
+    if (empty) addMissions(pool(4));
+    show(5);
+  }
+
+  // ---------- Campamento 5: misiones con su tarjeta de juego y vista previa ----------
   function renderMissions(){
     var box = $('[data-guide-missions]');
     if (!box) return;
     box.innerHTML = '';
-    var list = pool(3);
+    var list = pool(4);
     if (!list.length) {
-      box.appendChild(make('p', 'studio-guide__empty', 'Todavía no hay misiones para esa elección. Volvé a un campamento anterior o buscá en todo el banco.'));
+      box.appendChild(make('p', 'studio-guide__empty', 'Todavía no hay misiones para esa elección. Volvé a un campamento anterior para elegir otro tema o grado.'));
     }
     list.forEach(function(m){
       var on = inDraft(m.id);
       var card = make('article', 'studio-guide__mission' + (on ? ' is-on' : ''));
+      var icon = make('span', 'studio-guide__mission-icon', m.card.icono || '★');
+      icon.setAttribute('aria-hidden', 'true');
+      card.appendChild(icon);
       var text = make('div', 'studio-guide__mission-text');
-      text.appendChild(make('h3', 'studio-guide__mission-name', m.name));
-      var gradeText = m.grades.length ? gradeName(m.nivel, m.grades[0]) : '';
-      var meta = [m.matLabel, m.topic, gradeText, m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
+      var head = make('div', 'studio-guide__mission-head');
+      head.appendChild(make('h3', 'studio-guide__mission-name', m.name));
+      head.appendChild(make('span', 'studio-guide__chip studio-guide__chip--' + m.card.formato, m.card.formatoNombre));
+      text.appendChild(head);
+      text.appendChild(make('p', 'studio-guide__mission-hook', m.card.gancho));
+      var meta = [placementText(currentPlace(m)), m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
       text.appendChild(make('p', 'studio-guide__mission-meta', meta));
+      var others = otherPlaces(m);
+      if (others.length) text.appendChild(make('p', 'studio-guide__mission-also', 'También en: ' + others.map(placementText).join(' · ')));
       card.appendChild(text);
       var actions = make('div', 'studio-guide__mission-actions');
       var preview = make('button', 'btn studio-btn small secondary', 'Vista previa');
@@ -255,15 +340,16 @@
       var unit = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
       var ciclo = cicloById(choice.ciclo);
       var g = gradeInfo();
-      var filters = [ciclo ? ciclo.nombre : '', g ? gradeName(g.nivelCodigo, g.grado) : '', unit ? unit.nombre : ''].filter(Boolean);
-      help.textContent = plural(list.length, 'misión', 'misiones') + (filters.length ? ' para ' + filters.join(' · ') : ' en el banco') + '. Abrí la vista previa para ver el ejercicio que recibe el estudiante.';
+      var temaNow = choice.tema && choice.tema !== '*' ? unitTopics(unit).filter(function(t){ return t.id === choice.tema; })[0] : null;
+      var picked = [ciclo ? ciclo.nombre : '', g ? gradeName(g.nivelCodigo, g.grado) : '', unit ? unit.nombre : '', temaNow ? temaNow.nombre : ''].filter(Boolean);
+      help.textContent = plural(list.length, 'misión', 'misiones') + (picked.length ? ' para ' + picked.join(' · ') : ' en el banco') + '. Abrí la vista previa para ver el ejercicio que recibe el estudiante.';
     }
     var toggleBank = $('[data-guide-toggle-bank]');
     var bank = $('#missionBank');
     if (toggleBank && bank) {
       bank.hidden = !bankOpen;
       toggleBank.setAttribute('aria-expanded', bankOpen ? 'true' : 'false');
-      toggleBank.textContent = bankOpen ? 'Cerrar el banco completo' : 'Buscar en todo el banco, con más filtros';
+      toggleBank.textContent = bankOpen ? 'Cerrar el banco anterior' : 'Ver el banco anterior (misiones viejas, con filtros)';
     }
   }
 
@@ -323,8 +409,19 @@
     var body = $('[data-preview-body]', dialog);
     $('[data-preview-title]', dialog).textContent = m.name;
     var narrative = m.mission.narrativa || {};
-    $('[data-preview-meta]', dialog).textContent = [m.matLabel, m.grades.length ? gradeName(m.nivel, m.grades[0]) : '', m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
+    $('[data-preview-meta]', dialog).textContent = [m.card.formatoNombre, m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
     body.innerHTML = '';
+    // La tarjeta de juego: quién pide la misión, el gancho y qué se gana.
+    var cardBox = make('div', 'studio-preview__card');
+    var icon = make('span', 'studio-preview__icon', m.card.icono || '★');
+    icon.setAttribute('aria-hidden', 'true');
+    cardBox.appendChild(icon);
+    var cardText = make('div', 'studio-preview__card-text');
+    if (m.card.personaje) cardText.appendChild(make('span', 'studio-preview__who', m.card.personaje.nombre + ', ' + m.card.personaje.rol));
+    cardText.appendChild(make('p', 'studio-preview__hook', m.card.gancho));
+    if (m.mission.mensajeAria) cardText.appendChild(make('p', 'studio-preview__aria', 'A.R.I.A.: ' + m.mission.mensajeAria));
+    cardBox.appendChild(cardText);
+    body.appendChild(cardBox);
     if (narrative.ubicacion || narrative.objetivo) {
       var story = make('p', 'studio-preview__story');
       if (narrative.ubicacion) story.appendChild(make('strong', '', narrative.ubicacion + '. '));
@@ -369,7 +466,7 @@
       screen.appendChild(make('p', 'studio-preview__note', 'Pingüinos de esta tanda, según su colonia (' + (game.penguins || []).length + ' en total, ' + plural(Number(game.mistakesAllowed || 0), 'error permitido', 'errores permitidos') + '):'));
       screen.appendChild(colonies);
     } else if (generated.expected !== undefined) {
-      var unit = m.mission.unidad || (m.mission.tipoActividad === 'respuesta-numerica-con-procedimiento' && m.materia === 'matematica' ? 'm²' : '');
+      var unit = m.mission.unidad || '';
       var answer = make('p', 'studio-preview__answer');
       answer.appendChild(make('strong', '', 'Respuesta esperada: '));
       answer.appendChild(document.createTextNode(String(generated.expected) + (unit ? ' ' + unit : '')));
@@ -382,6 +479,18 @@
       hint.appendChild(document.createTextNode(String(generated.hint)));
       body.appendChild(hint);
     }
+    if (m.card.recompensa) {
+      var reward = make('p', 'studio-preview__reward');
+      reward.appendChild(make('strong', '', 'Recompensa: '));
+      reward.appendChild(document.createTextNode(m.card.recompensa));
+      body.appendChild(reward);
+    }
+    var places = make('div', 'studio-preview__places');
+    places.appendChild(make('strong', '', 'Aparece en: '));
+    var placeList = make('ul');
+    m.places.forEach(function(u){ placeList.appendChild(make('li', '', placementText(u))); });
+    places.appendChild(placeList);
+    body.appendChild(places);
     body.appendChild(make('p', 'studio-preview__note', 'Cada estudiante recibe una versión con otros datos. Tocá "Otra versión" para ver otra.'));
     var toggle = $('[data-preview-toggle]', dialog);
     var on = inDraft(m.id);
@@ -422,7 +531,7 @@
       var extra = picked.length > BASE_SLOTS ? ' · ' + (picked.length - BASE_SLOTS) + ' más' : '';
       aside.appendChild(make('span', 'studio-guide__base-foot', plural(picked.length, 'misión', 'misiones') + (minutes ? ' · ' + minutes + ' min de juego' : '') + extra));
     });
-    var status = $('[data-step-status="4"]');
+    var status = $('[data-step-status="5"]');
     if (status) status.textContent = picked.length ? plural(picked.length, 'misión elegida', 'misiones elegidas') + (minutes ? ' · ' + minutes + ' min' : '') : 'Todavía no elegiste misiones.';
   }
 
@@ -436,10 +545,12 @@
     var published = Boolean(launch && !launch.hidden);
     var cicloNow = choice.ciclo ? cicloById(choice.ciclo) : null;
     var unitNow = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
+    var temaNow = unitNow && choice.tema && choice.tema !== '*' ? unitTopics(unitNow).filter(function(t){ return t.id === choice.tema; })[0] : null;
     return [
       {done: Boolean(cicloNow), value: cicloNow ? cicloNow.nombre : ''},
       {done: Boolean(choice.g), value: choice.g ? gradeName(choice.g.nivelCodigo, choice.g.grado) : ''},
       {done: Boolean(choice.unit), value: choice.unit === '*' ? 'Varias' : (unitNow ? unitNow.nombre : '')},
+      {done: Boolean(choice.tema), value: choice.tema === '*' ? 'Todos' : (temaNow ? temaNow.nombre : '')},
       {done: picked > 0, value: picked ? plural(picked, 'elegida', 'elegidas') : ''},
       {done: picked > 0 && Boolean(name), value: name},
       {done: organized, value: organized ? 'Organizada' : 'Opcional'},
@@ -522,7 +633,7 @@
 
   // ---------- Navegación ----------
   function stepFromHash(){
-    var match = /^#paso-([1-7])$/.exec(window.location.hash || '');
+    var match = /^#paso-([1-8])$/.exec(window.location.hash || '');
     return match ? Number(match[1]) : 0;
   }
 
@@ -623,7 +734,7 @@
       if (step && step !== current) show(step, {updateHash: false});
     });
     // Con una campaña ya empezada se retoma en "Campaña"; si no, desde el nivel.
-    var start = stepFromHash() || (draftMissions().length ? 5 : 1);
+    var start = stepFromHash() || (draftMissions().length ? 6 : 1);
     show(start, {updateHash: false});
 
     if (!organizePublicationPanel()) {
