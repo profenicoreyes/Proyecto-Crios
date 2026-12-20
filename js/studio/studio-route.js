@@ -19,15 +19,12 @@
   ];
   // Posición de cada campamento sobre la ruta, en una caja de 1200 × 200.
   var POINTS = [[60, 128], [240, 88], [420, 120], [600, 72], [780, 108], [960, 84], [1140, 48]];
-  var LEVELS = {
-    EBI: {label: 'Ciclo básico', sub: 'Educación Básica Integrada'},
-    EMS: {label: 'Bachillerato', sub: 'Educación Media Superior'}
-  };
   var BASE_SLOTS = 12;
-  var STORAGE_KEY = 'crios-studio-route-v1';
+  var STORAGE_KEY = 'crios-studio-route-v2';
 
   var current = 1;
-  var choice = {lvl: null, g: null, mat: null};
+  // ciclo: id de ANEP_OFERTA.ciclos; g: {nivelCodigo, grado, tramo}; unit: id de unidad curricular o '*'.
+  var choice = {ciclo: null, g: null, unit: null};
   var bankOpen = false;
 
   function $(selector, root){ return (root || document).querySelector(selector); }
@@ -40,13 +37,20 @@
     return node;
   }
 
-  function gradeLabel(lvl, g){ return lvl === 'EMS' ? g + '.º de bachillerato' : g + '.º grado'; }
-  function levelLabel(lvl){ return LEVELS[lvl] ? LEVELS[lvl].label : 'Otros'; }
+  function oferta(){ return window.CRIOS_ANEP_OFERTA || null; }
+  function cicloById(id){ var o = oferta(); return o ? o.ciclos.filter(function(c){ return c.id === id; })[0] || null : null; }
+  function gradeInfo(){ return choice.g || null; }
+  function units(){ var g = gradeInfo(); var o = oferta(); return g && o ? o.unidadesDe(g.tramo) : []; }
+  function unitById(id){ return units().filter(function(item){ return item.id === id; })[0] || null; }
+  function gradeName(nivelCodigo, grado){
+    var o = oferta(); var info = o ? o.gradoDe(nivelCodigo, grado) : null;
+    return info ? info.nombre : (nivelCodigo === 'EMS' ? grado + '.º de EMS' : grado + '.º grado');
+  }
 
   function loadChoice(){
     try {
       var saved = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) || 'null');
-      if (saved && typeof saved === 'object') choice = {lvl: saved.lvl || null, g: saved.g || null, mat: saved.mat || null};
+      if (saved && typeof saved === 'object') choice = {ciclo: saved.ciclo || null, g: saved.g || null, unit: saved.unit || null};
     } catch (error) { /* sin sesión guardada */ }
   }
   function saveChoice(){
@@ -67,35 +71,38 @@
       var info = null;
       try { info = filter && taxonomy ? filter.describe(mission, taxonomy) : null; } catch (error) { info = null; }
       var grades = Array.isArray(curriculum.gradosSugeridos) ? curriculum.gradosSugeridos.map(Number).filter(Number.isFinite) : [];
+      var nivel = curriculum.nivelCodigo === 'EMS' ? 'EMS' : 'EBI';
       return {
         mission: mission,
         id: mission.id,
         name: mission.nombreCorto || mission.titulo || mission.id,
         topic: (mission.mapa && mission.mapa.subtitulo) || (info ? info.tema.label : ''),
-        lvl: curriculum.nivelCodigo === 'EMS' ? 'EMS' : (curriculum.nivelCodigo === 'EBI' ? 'EBI' : 'OTRO'),
-        g: grades.length ? grades[0] : 0,
-        mat: info ? info.materia.label : 'Sin asignatura',
+        nivel: nivel,
+        grades: grades,
+        materia: mission.clasificacion && mission.clasificacion.materia ? String(mission.clasificacion.materia) : '',
+        matLabel: info ? info.materia.label : 'Sin asignatura',
+        level: info && info.nivel ? info.nivel.label : '',
         min: Number(mission.duracionEstimadaMinutos || mission.duracionMinutos || 0)
       };
     });
     return catalog;
   }
 
-  function pool(upTo){
-    return missions().filter(function(m){
-      return (upTo < 1 || !choice.lvl || m.lvl === choice.lvl) &&
-        (upTo < 2 || !choice.g || m.g === choice.g) &&
-        (upTo < 3 || !choice.mat || choice.mat === '*' || m.mat === choice.mat);
-    });
+  function inCiclo(m, ciclo){
+    return ciclo.grados.some(function(item){ return item.nivelCodigo === m.nivel && m.grades.indexOf(item.grado) !== -1; });
   }
+  function inGrade(m, g){ return m.nivel === g.nivelCodigo && m.grades.indexOf(g.grado) !== -1; }
+  function inUnit(m, unit){ return unit.materias.indexOf(m.materia) !== -1; }
 
-  function groupCount(list, key){
-    var out = [];
-    list.forEach(function(m){
-      var found = out.filter(function(o){ return o.key === m[key]; })[0];
-      if (found) found.count += 1; else out.push({key: m[key], count: 1});
+  function pool(upTo){
+    var ciclo = cicloById(choice.ciclo);
+    var g = gradeInfo();
+    var unit = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
+    return missions().filter(function(m){
+      return (upTo < 1 || !ciclo || inCiclo(m, ciclo)) &&
+        (upTo < 2 || !g || inGrade(m, g)) &&
+        (upTo < 3 || !unit || inUnit(m, unit));
     });
-    return out;
   }
 
   function draftApi(){ return window.CRIOS_CAMPAIGN_DRAFT || null; }
@@ -129,100 +136,273 @@
     refreshStudio();
   }
 
-  // ---------- Opciones de los campamentos 1 a 3 ----------
-  function option(label, sub, count, onPick, selected){
-    var button = make('button', 'studio-guide__option' + (selected ? ' is-selected' : ''));
+  // ---------- Campamentos 1 a 3: listas ordenadas ----------
+  function row(label, detail, count, onPick, selected){
+    var item = make('li', 'studio-guide__row-item');
+    var button = make('button', 'studio-guide__row' + (selected ? ' is-selected' : '') + (count ? '' : ' is-empty'));
     button.type = 'button';
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    button.appendChild(make('span', 'studio-guide__option-label', label));
-    if (sub) button.appendChild(make('span', 'studio-guide__option-sub', sub));
-    button.appendChild(make('span', 'studio-guide__option-count', plural(count, 'misión', 'misiones')));
+    var text = make('span', 'studio-guide__row-text');
+    text.appendChild(make('span', 'studio-guide__row-label', label));
+    if (detail) text.appendChild(make('span', 'studio-guide__row-detail', detail));
+    button.appendChild(text);
+    button.appendChild(make('span', 'studio-guide__row-count', count ? plural(count, 'misión', 'misiones') : 'Todavía sin misiones'));
+    button.appendChild(make('span', 'studio-guide__row-arrow', '›'));
     button.addEventListener('click', onPick);
-    return button;
+    item.appendChild(button);
+    return item;
   }
 
   function renderOptions(){
+    var o = oferta();
     var c1 = $('[data-guide-options="1"]');
-    if (c1) {
+    if (c1 && o) {
       c1.innerHTML = '';
-      groupCount(missions(), 'lvl').forEach(function(o){
-        c1.appendChild(option(levelLabel(o.key), LEVELS[o.key] ? LEVELS[o.key].sub : '', o.count, function(){
-          choice = {lvl: o.key, g: null, mat: null}; saveChoice(); show(2);
-        }, choice.lvl === o.key));
+      var list1 = make('ol', 'studio-guide__list');
+      o.ciclos.forEach(function(ciclo){
+        var count = missions().filter(function(m){ return inCiclo(m, ciclo); }).length;
+        list1.appendChild(row(ciclo.nombre, ciclo.detalle, count, function(){
+          choice = {ciclo: ciclo.id, g: null, unit: null}; saveChoice(); show(2);
+        }, choice.ciclo === ciclo.id));
       });
-      c1.appendChild(option('Todos los niveles', 'Ver todas las misiones del banco', missions().length, function(){
-        choice = {lvl: null, g: null, mat: null}; saveChoice(); show(4);
-      }, false));
+      c1.appendChild(list1);
     }
+
     var c2 = $('[data-guide-options="2"]');
+    var ciclo = cicloById(choice.ciclo);
     if (c2) {
       c2.innerHTML = '';
-      var byLevel = pool(1);
-      groupCount(byLevel, 'g').sort(function(a, b){ return a.key - b.key; }).forEach(function(o){
-        if (!o.key) return;
-        c2.appendChild(option(gradeLabel(choice.lvl, o.key), choice.lvl ? levelLabel(choice.lvl) : '', o.count, function(){
-          choice.g = o.key; choice.mat = null; saveChoice(); show(3);
-        }, choice.g === o.key));
-      });
-      c2.appendChild(option('Todos los grados', choice.lvl ? levelLabel(choice.lvl) : 'Todos los niveles', byLevel.length, function(){
-        choice.g = null; choice.mat = null; saveChoice(); show(3);
-      }, false));
+      if (!ciclo) c2.appendChild(make('p', 'studio-guide__empty', 'Primero elegí el nivel.'));
+      else {
+        var list2 = make('ol', 'studio-guide__list');
+        ciclo.grados.forEach(function(g){
+          var count = missions().filter(function(m){ return inGrade(m, g); }).length;
+          list2.appendChild(row(g.nombre, 'Tramo ' + g.tramo + ' · ' + ciclo.nombre, count, function(){
+            choice.g = {nivelCodigo: g.nivelCodigo, grado: g.grado, tramo: g.tramo}; choice.unit = null; saveChoice(); show(3);
+          }, Boolean(choice.g && choice.g.nivelCodigo === g.nivelCodigo && choice.g.grado === g.grado)));
+        });
+        c2.appendChild(list2);
+      }
     }
+
     var c3 = $('[data-guide-options="3"]');
+    var g = gradeInfo();
     if (c3) {
       c3.innerHTML = '';
+      if (!g || !o) { c3.appendChild(make('p', 'studio-guide__empty', 'Primero elegí el grado.')); return; }
       var byGrade = pool(2);
-      var where = choice.g ? gradeLabel(choice.lvl, choice.g) : (choice.lvl ? levelLabel(choice.lvl) : 'Todos los niveles');
-      groupCount(byGrade, 'mat').sort(function(a, b){ return b.count - a.count || String(a.key).localeCompare(String(b.key)); }).forEach(function(o){
-        c3.appendChild(option(o.key, where, o.count, function(){
-          var empty = draftMissions().length === 0;
-          choice.mat = o.key; saveChoice();
-          // Con la campaña vacía, las misiones de la asignatura ya quedan elegidas.
-          if (empty) addMissions(pool(3));
-          show(4);
-        }, choice.mat === o.key));
+      var mix = make('ol', 'studio-guide__list');
+      mix.appendChild(row('Mezclar asignaturas', 'Todas las misiones de ' + gradeName(g.nivelCodigo, g.grado), byGrade.length, function(){
+        choice.unit = '*'; saveChoice(); show(4);
+      }, choice.unit === '*'));
+      c3.appendChild(mix);
+      // Las unidades curriculares del tramo, agrupadas por espacio y en orden alfabético.
+      o.espacioOrden.forEach(function(espacio){
+        var group = units().filter(function(unit){ return unit.espacio === espacio; })
+          .sort(function(a, b){ return a.nombre.localeCompare(b.nombre, 'es'); });
+        if (!group.length) return;
+        c3.appendChild(make('h3', 'studio-guide__group', o.espacios[espacio]));
+        var list3 = make('ol', 'studio-guide__list');
+        group.forEach(function(unit){
+          var subset = byGrade.filter(function(m){ return inUnit(m, unit); });
+          list3.appendChild(row(unit.nombre, '', subset.length, function(){
+            var empty = draftMissions().length === 0;
+            choice.unit = unit.id; saveChoice();
+            // Con la campaña vacía, las misiones de la asignatura ya quedan elegidas.
+            if (empty) addMissions(pool(3));
+            show(4);
+          }, choice.unit === unit.id));
+        });
+        c3.appendChild(list3);
       });
-      c3.appendChild(option('Mezclar asignaturas', 'Todas las de ' + where, byGrade.length, function(){
-        choice.mat = '*'; saveChoice(); show(4);
-      }, choice.mat === '*'));
     }
   }
 
-  // ---------- Campamento 4: misiones ----------
+  // ---------- Campamento 4: misiones con vista previa ----------
   function renderMissions(){
     var box = $('[data-guide-missions]');
     if (!box) return;
     box.innerHTML = '';
     var list = pool(3);
     if (!list.length) {
-      box.appendChild(make('p', 'studio-guide__empty', 'No hay misiones con esas elecciones. Volvé a un campamento anterior y probá otra opción.'));
+      box.appendChild(make('p', 'studio-guide__empty', 'Todavía no hay misiones para esa elección. Volvé a un campamento anterior o buscá en todo el banco.'));
     }
     list.forEach(function(m){
       var on = inDraft(m.id);
-      var card = make('button', 'studio-guide__mission' + (on ? ' is-on' : ''));
-      card.type = 'button';
-      card.setAttribute('aria-pressed', on ? 'true' : 'false');
-      card.appendChild(make('span', 'studio-guide__check', on ? '✓' : ''));
-      var text = make('span', 'studio-guide__mission-text');
-      text.appendChild(make('span', 'studio-guide__mission-name', m.name));
-      var meta = [m.mat, m.topic, m.g ? gradeLabel(m.lvl, m.g) : '', m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
-      text.appendChild(make('span', 'studio-guide__mission-meta', meta));
+      var card = make('article', 'studio-guide__mission' + (on ? ' is-on' : ''));
+      var text = make('div', 'studio-guide__mission-text');
+      text.appendChild(make('h3', 'studio-guide__mission-name', m.name));
+      var gradeText = m.grades.length ? gradeName(m.nivel, m.grades[0]) : '';
+      var meta = [m.matLabel, m.topic, gradeText, m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
+      text.appendChild(make('p', 'studio-guide__mission-meta', meta));
       card.appendChild(text);
-      card.addEventListener('click', function(){ toggleMission(m); });
+      var actions = make('div', 'studio-guide__mission-actions');
+      var preview = make('button', 'btn studio-btn small secondary', 'Vista previa');
+      preview.type = 'button';
+      preview.addEventListener('click', function(){ openPreview(m); });
+      var toggle = make('button', 'btn studio-btn small' + (on ? ' is-on' : ''), on ? '✓ En la campaña' : 'Agregar');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+      toggle.setAttribute('aria-label', (on ? 'Quitar ' : 'Agregar ') + m.name + (on ? ' de la campaña' : ' a la campaña'));
+      toggle.addEventListener('click', function(){ toggleMission(m); });
+      actions.appendChild(preview);
+      actions.appendChild(toggle);
+      card.appendChild(actions);
       box.appendChild(card);
     });
     var help = $('[data-guide-missions-help]');
     if (help) {
-      var filters = [choice.lvl ? levelLabel(choice.lvl) : '', choice.g ? gradeLabel(choice.lvl, choice.g) : '', choice.mat && choice.mat !== '*' ? choice.mat : ''].filter(Boolean);
-      help.textContent = plural(list.length, 'misión', 'misiones') + (filters.length ? ' para ' + filters.join(' · ') : ' en el banco') + '. Tocá una para sumarla a la campaña o sacarla.';
+      var unit = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
+      var ciclo = cicloById(choice.ciclo);
+      var g = gradeInfo();
+      var filters = [ciclo ? ciclo.nombre : '', g ? gradeName(g.nivelCodigo, g.grado) : '', unit ? unit.nombre : ''].filter(Boolean);
+      help.textContent = plural(list.length, 'misión', 'misiones') + (filters.length ? ' para ' + filters.join(' · ') : ' en el banco') + '. Abrí la vista previa para ver el ejercicio que recibe el estudiante.';
     }
-    var toggle = $('[data-guide-toggle-bank]');
+    var toggleBank = $('[data-guide-toggle-bank]');
     var bank = $('#missionBank');
-    if (toggle && bank) {
+    if (toggleBank && bank) {
       bank.hidden = !bankOpen;
-      toggle.setAttribute('aria-expanded', bankOpen ? 'true' : 'false');
-      toggle.textContent = bankOpen ? 'Cerrar el banco completo' : 'Buscar en todo el banco, con más filtros';
+      toggleBank.setAttribute('aria-expanded', bankOpen ? 'true' : 'false');
+      toggleBank.textContent = bankOpen ? 'Cerrar el banco completo' : 'Buscar en todo el banco, con más filtros';
     }
+  }
+
+  // ---------- Vista previa: el ejercicio tal como lo genera el juego ----------
+  var previewMission = null;
+  var ALLOWED_TAGS = {STRONG: 1, EM: 1, B: 1, I: 1, BR: 1, SUB: 1, SUP: 1, SPAN: 1};
+
+  // El enunciado viene del catálogo de misiones con algunas etiquetas de formato:
+  // se copian solo esas, sin atributos.
+  function appendRichText(target, html){
+    var parsed = new DOMParser().parseFromString('<body>' + String(html || '') + '</body>', 'text/html');
+    (function copy(from, to){
+      Array.prototype.forEach.call(from.childNodes, function(node){
+        if (node.nodeType === 3) to.appendChild(document.createTextNode(node.nodeValue));
+        else if (node.nodeType === 1) {
+          if (ALLOWED_TAGS[node.tagName]) { var el = document.createElement(node.tagName.toLowerCase()); to.appendChild(el); copy(node, el); }
+          else copy(node, to);
+        }
+      });
+    })(parsed.body, target);
+  }
+
+  var SVG_TAGS = {svg: 1, g: 1, rect: 1, circle: 1, ellipse: 1, line: 1, polyline: 1, polygon: 1, path: 1, text: 1, tspan: 1, title: 1};
+  // El dibujo de la misión, sin scripts, enlaces ni atributos de eventos.
+  function cleanSvg(markup){
+    if (!markup) return null;
+    var source = String(markup);
+    // Los dibujos del juego vienen sin xmlns: sin él no se leen como SVG.
+    if (!/<svg[^>]*\sxmlns=/.test(source)) source = source.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
+    var doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+    if (doc.getElementsByTagName('parsererror').length) return null;
+    var root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== 'svg') return null;
+    (function walk(node){
+      Array.prototype.slice.call(node.children).forEach(function(child){
+        if (!SVG_TAGS[child.nodeName.toLowerCase()]) { child.remove(); return; }
+        walk(child);
+      });
+      Array.prototype.slice.call(node.attributes).forEach(function(attr){
+        var name = attr.name.toLowerCase();
+        if (name.indexOf('on') === 0 || name === 'href' || name === 'xlink:href' || name === 'style') node.removeAttribute(attr.name);
+      });
+    })(root);
+    root.setAttribute('aria-hidden', 'true');
+    return document.importNode(root, true);
+  }
+
+  function generate(mission){
+    var generated = mission.generar(Math.random, Math.floor(Math.random() * 1000));
+    return {generated: generated, content: mission.contenido(generated)};
+  }
+
+  function renderPreview(){
+    var dialog = $('#studioMissionPreview');
+    if (!dialog || !previewMission) return;
+    var m = previewMission;
+    var body = $('[data-preview-body]', dialog);
+    $('[data-preview-title]', dialog).textContent = m.name;
+    var narrative = m.mission.narrativa || {};
+    $('[data-preview-meta]', dialog).textContent = [m.matLabel, m.grades.length ? gradeName(m.nivel, m.grades[0]) : '', m.level, m.min ? m.min + ' min' : ''].filter(Boolean).join(' · ');
+    body.innerHTML = '';
+    if (narrative.ubicacion || narrative.objetivo) {
+      var story = make('p', 'studio-preview__story');
+      if (narrative.ubicacion) story.appendChild(make('strong', '', narrative.ubicacion + '. '));
+      if (narrative.objetivo) story.appendChild(document.createTextNode(narrative.objetivo));
+      body.appendChild(story);
+    }
+    var result;
+    try { result = generate(m.mission); }
+    catch (error) { body.appendChild(make('p', 'studio-guide__empty', 'No se pudo generar la vista previa de esta misión.')); return; }
+    var content = result.content || {};
+    var generated = result.generated || {};
+    var screen = make('div', 'studio-preview__screen');
+    var statement = make('p', 'studio-preview__statement');
+    appendRichText(statement, content.text);
+    screen.appendChild(statement);
+    var svg = cleanSvg(content.svg);
+    if (svg) { var figure = make('div', 'studio-preview__figure'); figure.appendChild(svg); screen.appendChild(figure); }
+    if (content.question) {
+      var question = make('p', 'studio-preview__question');
+      appendRichText(question, content.question);
+      screen.appendChild(question);
+    }
+    if (Array.isArray(content.options)) {
+      var options = make('ol', 'studio-preview__options');
+      content.options.forEach(function(text, index){
+        var correct = Number(generated.expected) === index + 1;
+        var item = make('li', correct ? 'is-correct' : '', String(text));
+        if (correct) item.appendChild(make('span', 'studio-preview__badge', 'Correcta'));
+        options.appendChild(item);
+      });
+      screen.appendChild(options);
+    } else if (content.game && Array.isArray(content.game.colonies)) {
+      var game = content.game;
+      var colonies = make('ul', 'studio-preview__colonies');
+      game.colonies.forEach(function(colony){
+        var words = (game.penguins || []).filter(function(p){ return p.colony === colony.key; }).map(function(p){ return p.text; });
+        var item = make('li');
+        item.appendChild(make('strong', '', colony.label + ': '));
+        item.appendChild(document.createTextNode(words.join(', ') || '—'));
+        colonies.appendChild(item);
+      });
+      screen.appendChild(make('p', 'studio-preview__note', 'Pingüinos de esta tanda, según su colonia (' + (game.penguins || []).length + ' en total, ' + plural(Number(game.mistakesAllowed || 0), 'error permitido', 'errores permitidos') + '):'));
+      screen.appendChild(colonies);
+    } else if (generated.expected !== undefined) {
+      var unit = m.mission.unidad || (m.mission.tipoActividad === 'respuesta-numerica-con-procedimiento' && m.materia === 'matematica' ? 'm²' : '');
+      var answer = make('p', 'studio-preview__answer');
+      answer.appendChild(make('strong', '', 'Respuesta esperada: '));
+      answer.appendChild(document.createTextNode(String(generated.expected) + (unit ? ' ' + unit : '')));
+      screen.appendChild(answer);
+    }
+    body.appendChild(screen);
+    if (generated.hint) {
+      var hint = make('p', 'studio-preview__hint');
+      hint.appendChild(make('strong', '', 'Pista que puede pedir: '));
+      hint.appendChild(document.createTextNode(String(generated.hint)));
+      body.appendChild(hint);
+    }
+    body.appendChild(make('p', 'studio-preview__note', 'Cada estudiante recibe una versión con otros datos. Tocá "Otra versión" para ver otra.'));
+    var toggle = $('[data-preview-toggle]', dialog);
+    var on = inDraft(m.id);
+    toggle.textContent = on ? 'Quitar de la campaña' : 'Agregar a la campaña';
+    toggle.classList.toggle('danger', on);
+  }
+
+  function openPreview(m){
+    var dialog = $('#studioMissionPreview');
+    if (!dialog) return;
+    previewMission = m;
+    renderPreview();
+    if (typeof dialog.showModal === 'function') { if (!dialog.open) dialog.showModal(); }
+    else dialog.setAttribute('open', '');
+  }
+
+  function closePreview(){
+    var dialog = $('#studioMissionPreview');
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
   }
 
   // ---------- "Tu base": un módulo encendido por misión ----------
@@ -254,10 +434,12 @@
     var organized = Boolean($('#baseEditor .studio-base__module'));
     var launch = $('#studioRuntimeLaunchLink');
     var published = Boolean(launch && !launch.hidden);
+    var cicloNow = choice.ciclo ? cicloById(choice.ciclo) : null;
+    var unitNow = choice.unit && choice.unit !== '*' ? unitById(choice.unit) : null;
     return [
-      {done: Boolean(choice.lvl), value: choice.lvl ? levelLabel(choice.lvl) : ''},
-      {done: Boolean(choice.g), value: choice.g ? gradeLabel(choice.lvl, choice.g) : ''},
-      {done: Boolean(choice.mat), value: choice.mat === '*' ? 'Varias' : (choice.mat || '')},
+      {done: Boolean(cicloNow), value: cicloNow ? cicloNow.nombre : ''},
+      {done: Boolean(choice.g), value: choice.g ? gradeName(choice.g.nivelCodigo, choice.g.grado) : ''},
+      {done: Boolean(choice.unit), value: choice.unit === '*' ? 'Varias' : (unitNow ? unitNow.nombre : '')},
       {done: picked > 0, value: picked ? plural(picked, 'elegida', 'elegidas') : ''},
       {done: picked > 0 && Boolean(name), value: name},
       {done: organized, value: organized ? 'Organizada' : 'Opcional'},
@@ -369,6 +551,18 @@
 
   function onClick(event){
     var target = event.target;
+    if (target.closest('#studioMissionPreview')) {
+      if (target.closest('[data-preview-close]')) { closePreview(); return; }
+      if (target.closest('[data-preview-again]')) { renderPreview(); return; }
+      if (target.closest('[data-preview-toggle]')) {
+        if (previewMission) toggleMission(previewMission);
+        renderPreview(); renderMissions(); renderBase(); renderRoute();
+        return;
+      }
+      // Clic en el fondo oscuro (fuera del panel) cierra la vista previa.
+      if (target.id === 'studioMissionPreview') { closePreview(); return; }
+      return;
+    }
     var toggle = target.closest('[data-guide-toggle-bank]');
     if (toggle) {
       bankOpen = !bankOpen;
