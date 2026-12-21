@@ -526,9 +526,44 @@
     return match ? Number(match[1]) : 0;
   }
 
+  // Datos obligatorios: sin misiones no hay campaña, y sin nombre no se puede
+  // organizar la base ni publicar.
+  function campaignName(){
+    var input = $('#campaign-name-input');
+    return input && input.value ? input.value.trim() : '';
+  }
+  function blockedStep(step, from){
+    if (step >= 6 && !draftMissions().length) return {step: 4, message: 'Elegí al menos una misión para seguir.'};
+    if (step === 5 && from === 4 && !draftMissions().length) return {step: 4, message: 'Elegí al menos una misión para seguir.'};
+    if (step >= 6 && !campaignName()) return {step: 5, message: 'Escribí el nombre de la campaña para seguir.', field: '#campaign-name-input'};
+    return null;
+  }
+  function clearAlerts(){
+    $all('[data-step-alert]').forEach(function(node){ node.remove(); });
+  }
+  function showAlert(block){
+    var section = $('#paso-' + block.step);
+    var footer = section ? $('.studio-step__footer', section) : null;
+    if (!footer) return;
+    var alert = make('p', 'studio-step__alert', block.message);
+    alert.setAttribute('role', 'alert');
+    alert.setAttribute('data-step-alert', '');
+    footer.insertBefore(alert, footer.lastElementChild);
+    if (block.field) {
+      var field = $(block.field);
+      if (field) {
+        field.setAttribute('aria-invalid', 'true');
+        field.focus({preventScroll: true});
+      }
+    }
+  }
+
   function show(step, options){
     var opts = options || {};
     if (!(step >= 1 && step <= CAMPS.length)) step = 1;
+    clearAlerts();
+    var block = blockedStep(step, current);
+    if (block) step = block.step;
     current = step;
     $all('.studio-step').forEach(function(section){
       var active = Number(section.getAttribute('data-step')) === step;
@@ -538,8 +573,9 @@
     if (opts.updateHash !== false && window.history && window.history.replaceState) {
       window.history.replaceState(null, '', '#paso-' + step);
     }
-    if (opts.scroll !== false) window.scrollTo(0, 0);
+    if (opts.scroll !== false && !(block && block.field)) window.scrollTo(0, 0);
     renderAll();
+    if (block) showAlert(block);
   }
 
   function renderAll(){
@@ -604,6 +640,11 @@
         node = next;
       }
     }
+    // El estado interno (IDLE, revisión) también es detalle técnico.
+    var statusNode = $('#studioPublicationStatus', panel);
+    var revisionNode = $('#studioPublicationRevision', panel);
+    if (statusNode) details.appendChild(statusNode);
+    if (revisionNode) details.appendChild(revisionNode);
     moveRange(compatibilityTitle, launchTitle);
     moveRange(historyTitle, null);
     panel.appendChild(details);
@@ -617,7 +658,13 @@
     loadChoice();
     buildRoute();
     document.addEventListener('click', onClick);
-    document.addEventListener('input', function(){ renderRoute(); });
+    document.addEventListener('input', function(event){
+      if (event.target && event.target.id === 'campaign-name-input' && event.target.value.trim()) {
+        event.target.removeAttribute('aria-invalid');
+        clearAlerts();
+      }
+      renderRoute();
+    });
     window.addEventListener('hashchange', function(){
       var step = stepFromHash();
       if (step && step !== current) show(step, {updateHash: false});
