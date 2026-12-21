@@ -106,10 +106,9 @@
   function g(nivelCodigo, grado, tramo, nombre){ return {nivelCodigo: nivelCodigo, grado: grado, tramo: tramo, nombre: nombre}; }
 
   var CICLOS = [
-    {id: 'ebi1', nombre: 'Primer ciclo de EBI', detalle: 'Educación inicial, 1.º y 2.º · Escuela', nivelCodigo: 'EBI',
-      grados: [g('EBI', 1, 2, '1.º grado'), g('EBI', 2, 2, '2.º grado')]},
-    {id: 'ebi2', nombre: 'Segundo ciclo de EBI', detalle: '3.º a 6.º grado · Escuela', nivelCodigo: 'EBI',
-      grados: [g('EBI', 3, 3, '3.º grado'), g('EBI', 4, 3, '4.º grado'), g('EBI', 5, 4, '5.º grado'), g('EBI', 6, 4, '6.º grado')]},
+    // Primer y segundo ciclo de la EBI: en Studio se muestran juntos como "Escuela".
+    {id: 'escuela', nombre: 'Escuela', detalle: '1.º a 6.º grado · Primer y segundo ciclo de EBI', nivelCodigo: 'EBI',
+      grados: [g('EBI', 1, 2, '1.º grado'), g('EBI', 2, 2, '2.º grado'), g('EBI', 3, 3, '3.º grado'), g('EBI', 4, 3, '4.º grado'), g('EBI', 5, 4, '5.º grado'), g('EBI', 6, 4, '6.º grado')]},
     {id: 'ebi3', nombre: 'Tercer ciclo de EBI', detalle: '7.º a 9.º grado · Liceo y UTU', nivelCodigo: 'EBI',
       grados: [g('EBI', 7, 5, '7.º grado'), g('EBI', 8, 5, '8.º grado'), g('EBI', 9, 6, '9.º grado')]},
     {id: 'ems', nombre: 'Educación Media Superior', detalle: '1.º a 3.º · Bachillerato y UTU', nivelCodigo: 'EMS',
@@ -132,7 +131,7 @@
   function unidadesDe(tramo){ return UNIDADES_POR_TRAMO[tramo] || []; }
 
   window.CRIOS_ANEP_OFERTA = deepFreeze({
-    version: '2026.12.20',
+    version: '2026.12.20b',
     espacios: ESPACIOS,
     espacioOrden: ESPACIO_ORDEN,
     ciclos: CICLOS,

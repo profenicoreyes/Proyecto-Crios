@@ -242,6 +242,10 @@
 
       const nameLabel = document.createElement('label');
       nameLabel.textContent = 'Nombre de la campaña';
+      const nameRequired = document.createElement('span');
+      nameRequired.className = 'campaign-required';
+      nameRequired.textContent = ' (obligatorio)';
+      nameLabel.appendChild(nameRequired);
       nameLabel.htmlFor = 'campaign-name-input';
       meta.appendChild(nameLabel);
 
@@ -249,13 +253,15 @@
       nameInput.id = 'campaign-name-input';
       nameInput.type = 'text';
       nameInput.placeholder = 'Escribí un nombre para la campaña';
+      nameInput.required = true;
+      nameInput.setAttribute('aria-required', 'true');
       nameInput.addEventListener('input', (e) => {
         if (typeof options.alCambiarNombre === 'function') options.alCambiarNombre(e.target.value);
       });
       meta.appendChild(nameInput);
 
       const descLabel = document.createElement('label');
-      descLabel.textContent = 'Descripción';
+      descLabel.textContent = 'Descripción (opcional)';
       descLabel.htmlFor = 'campaign-desc-input';
       meta.appendChild(descLabel);
 
@@ -642,13 +648,15 @@
     validateButton.id = 'studioPublicationValidateButton';
     validateButton.className = 'btn studio-btn';
     validateButton.type = 'button';
-    validateButton.textContent = 'Validar borrador';
+    validateButton.textContent = 'Revisar sin publicar';
+    // Publicar ya revisa la campaña: este botón queda solo para uso técnico.
+    validateButton.hidden = true;
 
     const publishButton = document.createElement('button');
     publishButton.id = 'studioPublicationPublishButton';
     publishButton.className = 'btn studio-btn';
     publishButton.type = 'button';
-    publishButton.textContent = 'Publicar versión';
+    publishButton.textContent = 'Iniciar campaña';
 
     actions.appendChild(validateButton);
     actions.appendChild(publishButton);

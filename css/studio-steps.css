@@ -175,6 +175,9 @@ body{
 }
 .studio-step__status{flex:1 1 280px;min-width:0;color:var(--muted);font-size:.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .studio-step__footer .studio-btn{text-decoration:none;display:inline-flex;align-items:center}
+.studio-step__alert{margin:0 0 0 auto;padding:8px 12px;border-radius:10px;border:1px solid rgba(255,91,107,.6);background:rgba(255,91,107,.12);color:#ffb3bb;font-weight:700;font-size:.92rem}
+.campaign-required{color:#ffb62e;font-size:.85em;font-weight:600}
+#campaign-name-input[aria-invalid="true"]{border-color:#ff5b6b;box-shadow:0 0 0 2px rgba(255,91,107,.35)}
 .studio-step__next{margin-left:auto}
 
 
