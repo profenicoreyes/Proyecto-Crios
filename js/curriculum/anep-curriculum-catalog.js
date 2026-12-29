@@ -221,6 +221,62 @@
         verificadoComoVigente: '2026-12-19'
       }
     },
+    'anep-ems-fisica-t8-g2': {
+      referenceId: 'anep-ems-fisica-t8-g2',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EMS',
+      nivel: 'Educación Media Superior',
+      tramo: 8,
+      gradosSugeridos: [2],
+      subsistemas: ['DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Física',
+      eje: 'Mecánica',
+      contenido: 'Condición de equilibrio de traslación',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Media Superior (DGETP). Física Aplicada. Tramo 8 | 2.º grado',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '2.º grado EMS',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: '',
+        verificadoComoVigente: '2026-12-19'
+      }
+    },
+    'anep-ems-biologia-t8-g2': {
+      referenceId: 'anep-ems-biologia-t8-g2',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EMS',
+      nivel: 'Educación Media Superior',
+      tramo: 8,
+      gradosSugeridos: [2],
+      subsistemas: ['DGES', 'DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Biología',
+      eje: 'Célula y metabolismo',
+      contenido: 'Anabolismo y catabolismo',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Media Superior. Biología. 2.º grado',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '2.º grado EMS',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: '',
+        verificadoComoVigente: '2026-12-19'
+      }
+    },
     'anep-ems-fisica-t7-g1': {
       referenceId: 'anep-ems-fisica-t7-g1',
       organismo: 'ANEP',
@@ -557,6 +613,62 @@
         verificadoComoVigente: '2026-12-19'
       }
     },
+    'anep-ebi-matematica-t4-g5g6': {
+      referenceId: 'anep-ebi-matematica-t4-g5g6',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EBI',
+      nivel: 'Educación Básica Integrada',
+      tramo: 4,
+      gradosSugeridos: [5, 6],
+      subsistemas: ['DGEIP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Matemática',
+      eje: 'Figura',
+      contenido: 'Perímetros y áreas',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Básica Integrada. Matemática. Tramo 4 | Grados 5.º y 6.º',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '5.º y 6.º grado',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: 'https://www.anep.edu.uy/documentos-curriculares/ebi/programas-ebi-2023-2023',
+        verificadoComoVigente: '2026-12-20'
+      }
+    },
+    'anep-ebi-matematica-t6-g9': {
+      referenceId: 'anep-ebi-matematica-t6-g9',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EBI',
+      nivel: 'Educación Básica Integrada',
+      tramo: 6,
+      gradosSugeridos: [9],
+      subsistemas: ['DGES', 'DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Matemática',
+      eje: 'Variable y Figura',
+      contenido: 'Funciones polinómicas de segundo grado; perímetros y áreas con el teorema de Pitágoras',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Básica Integrada. Matemática. Tramo 6 | Grado 9.º',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '9.º grado',
+        paginaReferencia: null,
+        seccionReferencia: 'Ejes Variable y Figura',
+        url: 'https://planeamientoeducativo.utu.edu.uy/sites/planeamientoeducativo.utu.edu.uy/files/2025-04/Matem%C3%A1tica_T6_EBI.pdf',
+        verificadoComoVigente: '2026-12-20'
+      }
+    },
     'anep-ebi-tierra-espacio-t4-g6': {
       referenceId: 'anep-ebi-tierra-espacio-t4-g6',
       organismo: 'ANEP',
@@ -749,5 +861,6 @@
     return deepFreeze({ status: 'compatible', compatible: true, label, nivelCodigo, nivel: nombresNivel[0], tramo, gradosSugeridos: grados.slice().sort((a, b) => a - b), subsistemas, unidadCurricular, sourceIds });
   }
 
-  window.CRIOS_CURRICULUM = deepFreeze({ version: VERSION, sourceId: SOURCE_ID, tramos: TRAMOS, getReference, createMissionReference, validateMissionReference, deriveCampaignReference, gradeLabel });
+  function listReferences() { return Object.keys(REFERENCES).map(getReference); }
+  window.CRIOS_CURRICULUM = deepFreeze({ version: VERSION, sourceId: SOURCE_ID, tramos: TRAMOS, getReference, listReferences, createMissionReference, validateMissionReference, deriveCampaignReference, gradeLabel });
 })();

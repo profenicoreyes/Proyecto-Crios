@@ -642,3 +642,83 @@
 .minigame-host .pc-penguin-body{font-size:72px}
 .minigame-host .pc-bubble{font-size:1.15rem;padding:8px 14px}
 .minigame-host .pc-colony{min-height:64px;font-size:1rem}
+/* Juegos de la base: Ordená y ejecutá, Repartí en la base, La escoba */
+.bg-game{display:flex;flex-direction:column;gap:12px;width:100%}
+.minigame-host:has(.bg-game){overflow-y:auto;align-items:flex-start}
+.bg-game .btn{text-transform:none;letter-spacing:.01em}
+.bg-instructions{padding:10px 14px;border-radius:10px;background:rgba(51,207,255,.10);border:1px solid var(--line);font-weight:700;line-height:1.45}
+.bg-aria{display:flex;align-items:flex-start;gap:10px}
+.bg-aria-face{flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;font:900 1.1rem ui-monospace,monospace;color:#04202c;background:radial-gradient(circle at 35% 35%,#c9f3ff,var(--cyan));box-shadow:0 0 0 2px rgba(51,207,255,.35)}
+.bg-aria.is-talking .bg-aria-face{animation:bg-talk .4s ease-in-out 4 alternate}
+.bg-aria-bubble{position:relative;flex:1;padding:9px 12px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);line-height:1.4}
+.bg-aria.is-talking .bg-aria-bubble{border-color:var(--cyan)}
+@keyframes bg-talk{from{transform:translateY(0) scale(1);background:radial-gradient(circle at 35% 35%,#c9f3ff,var(--cyan))}to{transform:translateY(-3px) scale(1.06);background:radial-gradient(circle at 35% 35%,#ffffff,#7fe6ff)}}
+.bg-board{display:flex;flex-direction:column;gap:10px}
+.bg-label{font:800 .72rem ui-monospace,monospace;letter-spacing:.08em;color:var(--muted)}
+.bg-pool,.bg-table{display:flex;flex-wrap:wrap;gap:8px}
+.bg-card{min-height:44px;text-align:left}
+.bg-card.is-selected{outline:2px solid var(--warn);outline-offset:2px}
+.bg-program{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.bg-slot{display:flex;align-items:center;gap:10px;min-height:36px;padding:4px 10px;border-radius:9px;border:1px dashed var(--line);cursor:pointer}
+.bg-slot.is-empty{cursor:default;opacity:.6}
+.bg-slot.is-locked{border-style:solid;border-color:var(--ok);background:rgba(68,224,139,.10);cursor:default}
+.bg-slot-n{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);font-weight:900}
+.bg-slot-text{flex:1}
+.bg-reveal{font:800 .8rem ui-monospace,monospace;color:var(--ok)}
+.bg-bins{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.bg-bin{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:12px;border:1px solid var(--line);background:rgba(16,43,64,.55)}
+.bg-bin.is-target{border-color:var(--warn)}
+.bg-bin-head{width:100%}
+.bg-bin-rule{font-size:.82rem;color:var(--muted)}
+.bg-bin-items{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.bg-chip{padding:4px 9px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:.88rem;cursor:pointer}
+.bg-chip.is-locked{border-color:var(--ok);color:var(--ok);cursor:default}
+.bg-go{align-self:flex-start;min-height:46px;font-size:1rem}
+.bg-banner{display:none;padding:10px 14px;border-radius:10px;font-weight:700;line-height:1.45}
+.bg-banner.show{display:block}
+.bg-banner.ok{background:rgba(68,224,139,.14);border:1px solid var(--ok)}
+.bg-banner.bad{background:rgba(255,77,95,.14);border:1px solid var(--danger);animation:bg-shake .35s}
+.bg-banner.warn{background:rgba(255,182,46,.12);border:1px solid var(--warn)}
+@keyframes bg-shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.bg-goal{display:flex;align-items:baseline;gap:12px;padding:8px 12px;border-radius:10px;background:var(--panel2)}
+.bg-goal-k{font:800 .72rem ui-monospace,monospace;color:var(--muted)}
+.bg-goal-v{font-size:1.35rem;font-weight:900}
+.bg-goal-r{margin-left:auto;font-size:.82rem;color:var(--muted)}
+.bg-escoba-card{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:96px;min-height:72px;padding:8px 10px;border-radius:10px;background:#f4fbff;color:#0b1d2c;font-weight:900;font-size:1.05rem}
+.bg-escoba-card.is-hand{align-self:flex-start;background:#ffe9b8}
+.bg-escoba-label{font-size:.68rem;font-weight:800;color:#4a6475}
+.bg-escoba-pick{padding:0;border:3px solid transparent;border-radius:13px;background:none;cursor:pointer}
+.bg-escoba-pick.is-on{border-color:var(--warn);transform:translateY(-4px)}
+.bg-arrow,.blueprint svg.bg-arrow{width:34px;height:34px;max-height:34px;flex:0 0 auto;stroke:#0b6e94;stroke-width:3;fill:#0b6e94}
+.bg-done{margin:0;padding-left:18px;line-height:1.6}
+@media (prefers-reduced-motion:reduce){.bg-aria.is-talking .bg-aria-face,.bg-banner.bad{animation:none}}
+/* El invernadero y Víveres a la cumbre */
+.bg-goal-name{font-size:1.1rem}
+.bg-level-goal{margin:0;line-height:1.45}
+.bg-grid{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:2px;padding:6px;border-radius:12px;background:#f4fbff;max-width:560px}
+.bg-cell{aspect-ratio:1;padding:0;border:1px solid #c9dcef;border-radius:3px;background:#fff;color:#2e8a4a;font-weight:900;font-size:.9rem;cursor:pointer;min-width:0}
+.bg-cell.is-rock{background:#56657a;color:#c9d3df;cursor:not-allowed}
+.bg-cell.is-shade{background:#bfe8ff}
+.bg-cell.is-in{background:#78ddff}
+.bg-cell.is-plant{background:#bff2c9}
+.bg-cell.is-first{background:#ffb62e}
+.bg-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bg-dims{font-weight:900;color:#ffe27a;margin-right:auto}
+.bg-bar .btn.is-selected{outline:2px solid var(--warn);outline-offset:2px}
+.bg-sky,.blueprint svg.bg-sky{width:100%;height:auto;max-height:280px;border-radius:12px;background:linear-gradient(#10284d,#1d3f6e)}
+.bg-ground{fill:#eaf4ff}
+.bg-tick{stroke:#4a6a8f;stroke-width:2}
+.bg-tick-t{fill:#25466e;font:700 11px Inter,sans-serif;text-anchor:middle}
+.bg-hut{fill:#d84c3e}.bg-roof{fill:#f4fbff}
+.bg-drone{fill:#ffb62e}.bg-drone-ring{fill:none;stroke:#ffe27a;stroke-width:2;stroke-dasharray:4 4}
+.bg-ghost{fill:none;stroke:#fff;stroke-opacity:.3;stroke-width:2;stroke-dasharray:3 6}
+.bg-ghost-t{fill:#fff;fill-opacity:.7;font:700 11px Inter,sans-serif;text-anchor:middle}
+.bg-trail{fill:none;stroke:#ffe27a;stroke-width:3;stroke-dasharray:7 6}
+.bg-crate{fill:#c98a3d;stroke:#6b4215;stroke-width:2}
+.bg-cannon{fill:#5d6b7d}
+.bg-formula{justify-content:center;padding:8px 12px;border-radius:12px;background:#11264a}
+.bg-formula-t{font-weight:900;font-size:1.3rem}
+.bg-formula-b{min-width:44px;text-align:center;font-weight:900;font-size:1.8rem;color:#ffe27a}
+.bg-sky,.blueprint svg.bg-sky{max-height:230px}
+.bg-hline{stroke:#fff;stroke-opacity:.12;stroke-dasharray:2 6}
+.bg-hline-t{text-anchor:start}

@@ -4544,6 +4544,993 @@ applyUrlFlags();
 })(typeof window !== 'undefined' ? window : this);
 
 ;
+/* ---- js/runtime/minigames/base-games-logic.js ---- */
+/* CRIOS — lógica de los juegos de la base que sirven para cualquier asignatura
+ *
+ * Tres formatos, sin DOM, para que el handler, el registro del juego, la vista y
+ * las pruebas usen exactamente las mismas reglas:
+ *   ordenar  → "Ordená y ejecutá": tarjetas que se ponen en orden; la máquina
+ *              se traba en el primer paso fuera de lugar y explica por qué.
+ *   repartir → "Repartí en la base": cosas que van a módulos con su regla; al
+ *              cerrar las escotillas se explica la primera mal ubicada.
+ *   escoba   → "La escoba": la carta de la mano más cartas de la mesa tienen que
+ *              llegar justo al objetivo. Modos: numero (enteros, fracciones o
+ *              decimales con coma), ion (cargas que suman 0 y forman un
+ *              compuesto binario), vector (componentes que suman (0; 0)) y
+ *              energia (velocidad abajo + calor por roce = energía arriba).
+ *   invernadero → "El invernadero": en una cuadrícula de 1 m se marca un
+ *              rectángulo que tenga la superficie pedida y cuyo borde alcance
+ *              con el caño disponible (o el más grande posible con ese caño).
+ *   viveres  → "Víveres a la cumbre": h(x) = −x² + b·x; el alumno elige b para
+ *              que la caja caiga en el refugio (x = b), pase por el dron en la
+ *              cima (x = b/2) o las dos cosas.
+ *
+ * validar(formato, juego) devuelve la lista de problemas (vacía si está bien):
+ * la usan el handler y el formulario del docente, así que los mensajes están en
+ * castellano. Cada ronda de La escoba se valida buscando al menos una escoba.
+ */
+(function(root){
+  'use strict';
+
+  var FORMATOS = Object.freeze({ordenar: 'minijuego-ordenar', repartir: 'minijuego-repartir', escoba: 'minijuego-escoba', invernadero: 'minijuego-invernadero', viveres: 'minijuego-viveres'});
+  var KIND = Object.freeze({ordenar: 'base-sequence', repartir: 'base-sort', escoba: 'base-escoba', invernadero: 'base-greenhouse', viveres: 'base-launcher'});
+  var MODOS = Object.freeze(['numero', 'ion', 'vector', 'energia']);
+  var LIMITES = Object.freeze({texto: 80, porque: 240, pasosMin: 3, pasosMax: 8, modulosMin: 2, modulosMax: 3, cosasMin: 4, cosasMax: 12,
+    rondasMin: 1, rondasMax: 5, mesaMin: 3, mesaMax: 8});
+
+  function texto(v, max){ return typeof v === 'string' && v.trim() !== '' && v.length <= (max || LIMITES.texto) && !/[<>{}]/.test(v); }
+  function esObjeto(v){ return Boolean(v) && typeof v === 'object' && !Array.isArray(v); }
+  function claves(obj, permitidas, requeridas){
+    if (!esObjeto(obj)) return false;
+    var ks = Object.keys(obj);
+    return ks.every(function(k){ return permitidas.indexOf(k) !== -1; }) && (requeridas || permitidas).every(function(k){ return ks.indexOf(k) !== -1; });
+  }
+
+  // ---------- Números racionales (para el modo numero) ----------
+  function mcd(a, b){ a = Math.abs(a); b = Math.abs(b); while (b) { var t = a % b; a = b; b = t; } return a || 1; }
+  function frac(n, d){ d = d === undefined ? 1 : d; if (d < 0) { n = -n; d = -d; } var g = mcd(n, d); return [n / g, d / g]; }
+  function sumar(a, b){ return frac(a[0] * b[1] + b[0] * a[1], a[1] * b[1]); }
+  // "3", "-2", "1/4", "0,25", "0.125" → [num, den]; cualquier otra cosa → null.
+  function leerNumero(valor){
+    var s = String(valor === undefined || valor === null ? '' : valor).trim().replace('−', '-');
+    var m = /^(-?\d{1,6})\s*\/\s*(\d{1,6})$/.exec(s);
+    if (m) return Number(m[2]) === 0 ? null : frac(Number(m[1]), Number(m[2]));
+    m = /^(-?)(\d{1,6})(?:[.,](\d{1,4}))?$/.exec(s);
+    if (!m) return null;
+    var dec = m[3] || '', den = Math.pow(10, dec.length), num = Number(m[2]) * den + (dec ? Number(dec) : 0);
+    return frac(m[1] ? -num : num, den);
+  }
+  function verFraccion(r){ var x = frac(r[0], r[1]); var t = x[1] === 1 ? String(x[0]) : x[0] + '/' + x[1]; return t.replace('-', '−'); }
+
+  var SUB = '₀₁₂₃₄₅₆₇₈₉';
+  function subindice(n){ return n === 1 ? '' : String(n).split('').map(function(c){ return SUB[Number(c)]; }).join(''); }
+
+  // ---------- Validación ----------
+  function validarOrdenar(j, p){
+    if (!claves(j, ['steps'])) { p.push('El juego tiene que traer solo la lista de pasos.'); return; }
+    if (!Array.isArray(j.steps) || j.steps.length < LIMITES.pasosMin || j.steps.length > LIMITES.pasosMax) { p.push('Tiene que haber entre ' + LIMITES.pasosMin + ' y ' + LIMITES.pasosMax + ' pasos.'); return; }
+    var vistos = {};
+    j.steps.forEach(function(s, i){
+      var n = 'Paso ' + (i + 1);
+      if (!claves(s, ['text', 'why', 'reveal'], ['text', 'why'])) { p.push(n + ': tiene datos de más o de menos.'); return; }
+      if (!texto(s.text)) p.push(n + ': escribí el texto de la tarjeta (hasta ' + LIMITES.texto + ' caracteres, sin < > { }).');
+      if (!texto(s.why, LIMITES.porque)) p.push(n + ': escribí por qué va en ese lugar; es lo que lee el alumno si se equivoca.');
+      if (s.reveal !== undefined && !texto(s.reveal, 30)) p.push(n + ': el dato que se revela al acertar es inválido.');
+      var k = texto(s.text) ? s.text.trim().toLowerCase() : '';
+      if (k && vistos[k]) p.push(n + ': repite el texto de otra tarjeta; así no se pueden distinguir.');
+      vistos[k] = true;
+    });
+  }
+  function validarRepartir(j, p){
+    if (!claves(j, ['bins', 'items'])) { p.push('El juego tiene que traer los módulos y las cosas para repartir.'); return; }
+    var keys = [];
+    if (!Array.isArray(j.bins) || j.bins.length < LIMITES.modulosMin || j.bins.length > LIMITES.modulosMax) p.push('Tiene que haber entre ' + LIMITES.modulosMin + ' y ' + LIMITES.modulosMax + ' módulos.');
+    else j.bins.forEach(function(b, i){
+      var n = 'Módulo ' + (i + 1);
+      if (!claves(b, ['key', 'label', 'rule']) || !/^[a-z][a-z0-9-]{0,30}$/.test(b.key || '') || keys.indexOf(b.key) !== -1) { p.push(n + ': le falta un identificador propio.'); return; }
+      keys.push(b.key);
+      if (!texto(b.label, 40)) p.push(n + ': escribí el nombre del módulo (hasta 40 caracteres).');
+      if (!texto(b.rule, 120)) p.push(n + ': escribí la regla del módulo (hasta 120 caracteres).');
+    });
+    if (!Array.isArray(j.items) || j.items.length < LIMITES.cosasMin || j.items.length > LIMITES.cosasMax) { p.push('Tiene que haber entre ' + LIMITES.cosasMin + ' y ' + LIMITES.cosasMax + ' cosas para repartir.'); return; }
+    var vistos = {};
+    j.items.forEach(function(it, i){
+      var n = 'Cosa ' + (i + 1);
+      if (!claves(it, ['text', 'bin', 'why'])) { p.push(n + ': tiene datos de más o de menos.'); return; }
+      if (!texto(it.text, 40)) p.push(n + ': escribí su nombre (hasta 40 caracteres).');
+      if (keys.indexOf(it.bin) === -1) p.push(n + ': elegí a qué módulo va.');
+      if (!texto(it.why, LIMITES.porque)) p.push(n + ': escribí por qué va en ese módulo; es lo que lee el alumno si se equivoca.');
+      var k = texto(it.text, 40) ? it.text.trim().toLowerCase() : '';
+      if (k && vistos[k]) p.push(n + ': repite el nombre de otra cosa.');
+      vistos[k] = true;
+    });
+    keys.forEach(function(k, i){ if (!j.items.some(function(it){ return it.bin === k; })) p.push('Módulo ' + (i + 1) + ': ninguna cosa va ahí; cada módulo necesita al menos una.'); });
+  }
+
+  // Lee el valor de una carta según el modo; null si no se puede.
+  function valorCarta(modo, c, esMano){
+    if (modo === 'numero') return leerNumero(c.value);
+    if (modo === 'ion') return Number.isInteger(c.value) && c.value !== 0 && Math.abs(c.value) <= 4 && /^[A-Z][a-z]?$/.test(c.symbol || '') ? c.value : null;
+    if (modo === 'vector') return Array.isArray(c.value) && c.value.length === 2 && c.value.every(function(n){ return Number.isInteger(n) && Math.abs(n) <= 20; }) ? c.value : null;
+    if (modo === 'energia') {
+      if (!Number.isFinite(c.value) || c.value < 0 || c.value > 100000) return null;
+      if (esMano) return c.value;
+      return c.kind === 'ec' || c.kind === 'calor' ? c.value : null;
+    }
+    return null;
+  }
+  function clavesCarta(modo, esMano){
+    if (modo === 'ion') return [['text', 'value', 'symbol'], ['text', 'value', 'symbol']];
+    if (modo === 'energia' && !esMano) return [['text', 'value', 'kind'], ['text', 'value', 'kind']];
+    if (modo === 'energia') return [['text', 'value', 'label'], ['text', 'value']];
+    return [['text', 'value'], ['text', 'value']];
+  }
+
+  function validarEscoba(j, p){
+    if (!claves(j, ['mode', 'target', 'goalText', 'rounds'])) { p.push('El juego tiene que traer el modo, el objetivo y las rondas.'); return; }
+    if (MODOS.indexOf(j.mode) === -1) { p.push('El modo de La escoba es inválido.'); return; }
+    if (!texto(j.goalText, 40)) p.push('Escribí cómo se muestra el objetivo (hasta 40 caracteres).');
+    var objetivoOk = j.mode === 'numero' ? Boolean(leerNumero(j.target)) : j.target === '0';
+    if (!objetivoOk) p.push(j.mode === 'numero' ? 'El objetivo tiene que ser un número: entero, fracción (3/4) o decimal con coma (0,5).' : 'En este modo el objetivo es 0.');
+    if (!Array.isArray(j.rounds) || j.rounds.length < LIMITES.rondasMin || j.rounds.length > LIMITES.rondasMax) { p.push('Tiene que haber entre ' + LIMITES.rondasMin + ' y ' + LIMITES.rondasMax + ' rondas.'); return; }
+    j.rounds.forEach(function(r, i){
+      var n = 'Ronda ' + (i + 1);
+      if (!claves(r, ['hand', 'table'])) { p.push(n + ': tiene que traer la carta de la mano y las de la mesa.'); return; }
+      var ok = true;
+      [r.hand].concat(Array.isArray(r.table) ? r.table : []).forEach(function(c, k){
+        var esMano = k === 0, ck = clavesCarta(j.mode, esMano), nombre = esMano ? n + ', carta de la mano' : n + ', carta ' + k + ' de la mesa';
+        if (!claves(c, ck[0], ck[1]) || !texto(c.text, 24)) { p.push(nombre + ': escribí lo que dice la carta (hasta 24 caracteres).'); ok = false; return; }
+        if (valorCarta(j.mode, c, esMano) === null) { p.push(nombre + ': su valor es inválido.'); ok = false; }
+        if (c.label !== undefined && !texto(c.label, 24)) { p.push(nombre + ': la etiqueta es inválida.'); ok = false; }
+      });
+      if (!Array.isArray(r.table) || r.table.length < LIMITES.mesaMin || r.table.length > LIMITES.mesaMax) { p.push(n + ': la mesa tiene que tener entre ' + LIMITES.mesaMin + ' y ' + LIMITES.mesaMax + ' cartas.'); return; }
+      if (ok && objetivoOk && !hayEscoba(j, r)) p.push(n + ': ninguna combinación de la mesa llega justo al objetivo. Cambiá alguna carta.');
+    });
+  }
+
+
+  // ---------- El invernadero ----------
+  var GRILLA = Object.freeze({ancho: 14, alto: 8});
+  function hayPiedra(nivel, r){
+    return (nivel.rocks || []).some(function(p){ return p[0] >= r.r0 && p[0] <= r.r1 && p[1] >= r.c0 && p[1] <= r.c1; });
+  }
+  function rectangulos(nivel){
+    var out = [];
+    for (var h = 1; h <= GRILLA.alto; h += 1) for (var w = 1; w <= GRILLA.ancho; w += 1)
+      for (var r0 = 0; r0 + h <= GRILLA.alto; r0 += 1) for (var c0 = 0; c0 + w <= GRILLA.ancho; c0 += 1) {
+        var r = {r0: r0, c0: c0, r1: r0 + h - 1, c1: c0 + w - 1};
+        if (!hayPiedra(nivel, r)) { out.push({w: w, h: h}); break; }
+      }
+    return out;
+  }
+  // Superficie más grande que se puede encerrar con el caño (sin piedras en el medio).
+  function areaMaxima(nivel){
+    return rectangulos(nivel).filter(function(x){ return 2 * (x.w + x.h) <= nivel.stock; }).reduce(function(m, x){ return Math.max(m, x.w * x.h); }, 0);
+  }
+  function evaluarInvernadero(nivel, rect){
+    if (!rect) return {ok: false, aviso: 'Primero marcá el invernadero en el terreno.'};
+    if (hayPiedra(nivel, rect)) return {ok: false, aviso: 'Ese invernadero tapa una piedra. Movelo o cambiá la forma.'};
+    var w = rect.c1 - rect.c0 + 1, h = rect.r1 - rect.r0 + 1, area = w * h, per = 2 * (w + h);
+    var base = {w: w, h: h, area: area, per: per};
+    if (per > nivel.stock) return Object.assign(base, {ok: false, titulo: '¡No alcanzó el caño!',
+      cuenta: 'La vuelta: ' + w + ' + ' + h + ' + ' + w + ' + ' + h + ' = ' + per + ' m · hay ' + nivel.stock + ' m',
+      texto: nivel.plans ? 'La superficie estaba bien, pero ese borde es muy largo. Probá con el otro plano.' : nivel.area !== null && area === nivel.area ? 'La superficie estaba bien (' + area + ' m²). Buscá otra forma con la misma superficie que tenga menos borde.' : 'Probá una forma con menos borde.'});
+    if (nivel.area === null) {
+      var max = areaMaxima(nivel);
+      if (area < max) return Object.assign(base, {ok: false, titulo: 'Entra, pero se puede más grande', cuenta: w + ' × ' + h + ' = ' + area + ' m² · caño: ' + per + ' m de ' + nivel.stock,
+        texto: 'Con los mismos ' + nivel.stock + ' m de caño se puede encerrar más superficie. ¿Qué forma probarías?'});
+    } else if (area !== nivel.area) {
+      return Object.assign(base, {ok: false, titulo: 'No es la superficie que pidió', cuenta: w + ' × ' + h + ' = ' + area + ' m² · se necesitan ' + nivel.area + ' m²',
+        texto: area < nivel.area ? 'Quedó chico: faltan ' + (nivel.area - area) + ' m².' : 'Quedó grande: sobran ' + (area - nivel.area) + ' m². El calefactor no llega a todo.'});
+    }
+    return Object.assign(base, {ok: true, titulo: '¡Invernadero en marcha!', cuenta: w + ' × ' + h + ' = ' + area + ' m²  ·  caño: ' + per + ' m de ' + nivel.stock});
+  }
+  function validarInvernadero(j, p){
+    if (!claves(j, ['levels'])) { p.push('El juego tiene que traer solo la lista de niveles.'); return; }
+    if (!Array.isArray(j.levels) || j.levels.length < 1 || j.levels.length > 6) { p.push('Tiene que haber entre 1 y 6 niveles.'); return; }
+    j.levels.forEach(function(n, i){
+      var t = 'Nivel ' + (i + 1);
+      if (!claves(n, ['name', 'goal', 'area', 'stock', 'rocks', 'plans', 'lesson'], ['name', 'goal', 'area', 'stock', 'rocks'])) { p.push(t + ': tiene datos de más o de menos.'); return; }
+      if (!texto(n.name, 30)) p.push(t + ': escribí el nombre del nivel (hasta 30 caracteres).');
+      if (!texto(n.goal, 160)) p.push(t + ': escribí qué pide el nivel (hasta 160 caracteres).');
+      if (n.lesson !== undefined && !texto(n.lesson, LIMITES.porque)) p.push(t + ': lo que se aprende al ganar es inválido.');
+      if (!(n.area === null || (Number.isInteger(n.area) && n.area >= 1 && n.area <= GRILLA.ancho * GRILLA.alto))) { p.push(t + ': la superficie pedida va de 1 a ' + GRILLA.ancho * GRILLA.alto + ' m² (o vacía para "el más grande").'); return; }
+      if (!Number.isInteger(n.stock) || n.stock < 4 || n.stock > 2 * (GRILLA.ancho + GRILLA.alto)) { p.push(t + ': los metros de caño van de 4 a ' + 2 * (GRILLA.ancho + GRILLA.alto) + '.'); return; }
+      if (!Array.isArray(n.rocks) || n.rocks.length > 40 || n.rocks.some(function(r){ return !Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < 0 || r[0] >= GRILLA.alto || r[1] < 0 || r[1] >= GRILLA.ancho; })) { p.push(t + ': hay piedras fuera del terreno (o más de 40).'); return; }
+      if (n.plans !== undefined) {
+        if (!Array.isArray(n.plans) || n.plans.length !== 2 || n.area === null) { p.push(t + ': para elegir entre planos hacen falta exactamente 2 planos y una superficie pedida.'); return; }
+        var buenos = 0, ok = true;
+        n.plans.forEach(function(pl, k){
+          if (!claves(pl, ['id', 'who', 'r0', 'c0', 'r1', 'c1']) || !texto(pl.id, 3) || !texto(pl.who, 20) || ![pl.r0, pl.r1].every(function(x){ return Number.isInteger(x) && x >= 0 && x < GRILLA.alto; }) || ![pl.c0, pl.c1].every(function(x){ return Number.isInteger(x) && x >= 0 && x < GRILLA.ancho; }) || pl.r0 > pl.r1 || pl.c0 > pl.c1) { p.push(t + ', plano ' + (k + 1) + ': revisá su nombre, quién lo dibujó y sus esquinas.'); ok = false; return; }
+          var ev = evaluarInvernadero(n, pl);
+          if (ev.ok) buenos += 1;
+          if ((pl.c1 - pl.c0 + 1) * (pl.r1 - pl.r0 + 1) !== n.area) { p.push(t + ', plano ' + (k + 1) + ': tiene que tener la superficie pedida; lo que cambia es el borde.'); ok = false; }
+        });
+        if (ok && buenos !== 1) p.push(t + ': exactamente uno de los dos planos tiene que alcanzar con el caño.');
+        return;
+      }
+      var posibles = rectangulos(n);
+      if (n.area === null) { if (!areaMaxima(n)) p.push(t + ': con ese caño no entra ningún invernadero.'); }
+      else if (!posibles.some(function(x){ return x.w * x.h === n.area && 2 * (x.w + x.h) <= n.stock; })) p.push(t + ': no hay ninguna forma con ' + n.area + ' m² cuyo borde alcance con ' + n.stock + ' m de caño. Subí el caño o cambiá la superficie.');
+    });
+  }
+
+  // ---------- Víveres a la cumbre ----------
+  var LANZADOR = Object.freeze({bMin: 1, bMax: 14, xMax: 12});
+  function aciertaViveres(nivel, b){
+    if (nivel.kind === 'hut') return b === nivel.target;
+    if (nivel.kind === 'drone') return b === 2 * nivel.target;
+    return b === 2 * nivel.target;
+  }
+  function evaluarViveres(nivel, b){
+    if (aciertaViveres(nivel, b)) return {ok: true};
+    if (nivel.kind === 'hut') return {ok: false, titulo: b < nivel.target ? 'Se quedó corta' : 'Se pasó',
+      texto: 'Con ' + b + ' en el lanzador, la caja cayó en x = ' + b + '. El refugio está en x = ' + nivel.target + '. ¿Notás algo entre los dos números?'};
+    var cima = b / 2, cimaTxt = String(cima).replace('.', ',');
+    if (nivel.kind === 'drone') return {ok: false, titulo: cima < nivel.target ? 'Pasó antes del dron' : 'Pasó después del dron',
+      texto: 'Lo más alto del vuelo quedó en x = ' + cimaTxt + ', a ' + String(b * b / 4).replace('.', ',') + ' m. El dron está en x = ' + nivel.target + '. La cima siempre queda a mitad de camino.'};
+    return {ok: false, titulo: 'Casi', texto: 'Cayó en x = ' + b + ' y su cima quedó en x = ' + cimaTxt + '. El refugio está en x = ' + 2 * nivel.target + ' y el dron en x = ' + nivel.target + ': necesitás las dos cosas a la vez.'};
+  }
+  var VIVERES_TRUCO = 'La caja vuelve al suelo cuando −x² + bx = 0, o sea x · (b − x) = 0: cae en x = b. Y lo más alto queda en la mitad, en x = b ÷ 2.';
+  function validarViveres(j, p){
+    if (!claves(j, ['levels'])) { p.push('El juego tiene que traer solo la lista de niveles.'); return; }
+    if (!Array.isArray(j.levels) || j.levels.length < 1 || j.levels.length > 6) { p.push('Tiene que haber entre 1 y 6 niveles.'); return; }
+    j.levels.forEach(function(n, i){
+      var t = 'Nivel ' + (i + 1);
+      if (!claves(n, ['name', 'goal', 'kind', 'target', 'crates', 'lesson'], ['name', 'goal', 'kind', 'target', 'crates'])) { p.push(t + ': tiene datos de más o de menos.'); return; }
+      if (!texto(n.name, 30)) p.push(t + ': escribí el nombre del nivel (hasta 30 caracteres).');
+      if (!texto(n.goal, 160)) p.push(t + ': escribí qué pide el nivel (hasta 160 caracteres).');
+      if (n.lesson !== undefined && !texto(n.lesson, LIMITES.porque)) p.push(t + ': lo que se aprende al ganar es inválido.');
+      if (['hut', 'drone', 'both'].indexOf(n.kind) === -1) { p.push(t + ': elegí el objetivo: refugio, dron o los dos.'); return; }
+      if (n.kind === 'hut' && !(Number.isInteger(n.target) && n.target >= 2 && n.target <= LANZADOR.xMax)) p.push(t + ': el refugio va de x = 2 a x = ' + LANZADOR.xMax + '.');
+      if (n.kind !== 'hut' && !(Number.isInteger(n.target) && n.target >= 1 && n.target <= LANZADOR.xMax / 2)) p.push(t + ': el dron va de x = 1 a x = ' + LANZADOR.xMax / 2 + ' (el refugio queda al doble).');
+      if (!Number.isInteger(n.crates) || n.crates < 1 || n.crates > 5) p.push(t + ': las cajas por intento van de 1 a 5.');
+    });
+  }
+
+  function validar(formato, juego){
+    var p = [];
+    if (formato === 'ordenar') validarOrdenar(juego, p);
+    else if (formato === 'repartir') validarRepartir(juego, p);
+    else if (formato === 'escoba') validarEscoba(juego, p);
+    else if (formato === 'invernadero') validarInvernadero(juego, p);
+    else if (formato === 'viveres') validarViveres(juego, p);
+    else p.push('Formato desconocido.');
+    return p;
+  }
+
+  // ---------- La escoba: evaluar una jugada ----------
+  // Devuelve {ok, texto}: texto es la explicación del cartel (acierto o error).
+  function evaluarEscoba(j, ronda, elegidas){
+    var mesa = elegidas.map(function(i){ return ronda.table[i]; });
+    if (!mesa.length) return {ok: false, vacio: true, texto: 'Elegí al menos una carta de la mesa para juntar con la tuya.'};
+    if (j.mode === 'numero') {
+      var todas = [ronda.hand].concat(mesa);
+      var total = todas.reduce(function(s, c){ return sumar(s, leerNumero(c.value)); }, frac(0));
+      var obj = leerNumero(j.target), dif = sumar(obj, [-total[0], total[1]]);
+      if (dif[0] > 0) return {ok: false, texto: 'Te dio ' + verFraccion(total) + ': te falta ' + verFraccion(dif) + ' para llegar a ' + verFraccion(obj) + '.' + (total[1] !== 1 || obj[1] !== 1 ? ' Pasá las cartas a un mismo denominador para comparar.' : '')};
+      if (dif[0] < 0) return {ok: false, texto: 'Te dio ' + verFraccion(total) + ': te pasaste por ' + verFraccion([-dif[0], dif[1]]) + '. Sacá alguna carta o cambiala por una más chica.'};
+      return {ok: true, texto: todas.map(function(c){ return c.text; }).join(' + ') + ' = ' + verFraccion(obj) + '.'};
+    }
+    if (j.mode === 'ion') {
+      var iones = [ronda.hand].concat(mesa), carga = 0, cat = {}, an = {};
+      iones.forEach(function(c){ carga += c.value; var b = c.value > 0 ? cat : an; b[c.symbol] = (b[c.symbol] || 0) + 1; });
+      var cn = Object.keys(cat), anl = Object.keys(an);
+      if (carga > 0) return {ok: false, texto: 'La carga total quedó +' + carga + ': sobra carga positiva. Falta sumar aniones, que tienen carga negativa.'};
+      if (carga < 0) return {ok: false, texto: 'La carga total quedó −' + (-carga) + ': sobra carga negativa. Sacá algún anión o sumá un catión.'};
+      if (!anl.length || !cn.length) return {ok: false, texto: 'Un compuesto iónico necesita un catión y un anión.'};
+      if (anl.length > 1) return {ok: false, texto: 'La carga da 0, pero mezclaste dos aniones distintos (' + anl.join(' y ') + '). En estos compuestos binarios va un solo tipo de anión.'};
+      if (cn.length > 1) return {ok: false, texto: 'La carga da 0, pero mezclaste dos cationes distintos (' + cn.join(' y ') + '). En estos compuestos binarios va un solo tipo de catión.'};
+      return {ok: true, texto: 'Se formó ' + cn[0] + subindice(cat[cn[0]]) + anl[0] + subindice(an[anl[0]]) + ': ' + iones.map(function(c){ return c.text; }).join(' + ') + ' da carga 0.'};
+    }
+    if (j.mode === 'vector') {
+      var vs = [ronda.hand].concat(mesa), x = 0, y = 0;
+      vs.forEach(function(c){ x += c.value[0]; y += c.value[1]; });
+      if (x || y) {
+        var parte = function(eje, n, pos, neg){ if (!n) return 'en ' + eje + ' quedó 0'; var a = Math.abs(n); return 'en ' + eje + ' ' + (a === 1 ? 'sobra ' : 'sobran ') + a + ' N hacia ' + (n > 0 ? pos : neg); };
+        var neg = function(n){ return n < 0 ? '−' + (-n) : String(n); };
+        return {ok: false, texto: 'La fuerza neta quedó (' + neg(x) + '; ' + neg(y) + '): ' + parte('x', x, 'la derecha', 'la izquierda') + ' y ' + parte('y', y, 'arriba', 'abajo') + '. Cada componente tiene que dar 0 por separado.'};
+      }
+      return {ok: true, texto: vs.map(function(c){ return c.text; }).join(' + ') + ' = (0; 0): queda en equilibrio.'};
+    }
+    // energia
+    var arriba = ronda.hand.value, abajo = mesa.reduce(function(s, c){ return s + c.value; }, 0);
+    var ecs = mesa.filter(function(c){ return c.kind === 'ec'; });
+    if (ecs.length > 1) return {ok: false, texto: 'Elegiste dos velocidades para abajo (' + ecs.map(function(c){ return c.text; }).join(' y ') + '): llega con una sola.'};
+    if (!ecs.length) return {ok: false, texto: 'Falta decir con qué velocidad llega abajo: elegí una carta de velocidad.'};
+    if (abajo < arriba) return {ok: false, texto: 'Abajo contaste ' + abajo + ' J, pero arriba había ' + arriba + ' J: faltan ' + (arriba - abajo) + ' J. La energía no desaparece: ¿adónde fue el resto?'};
+    if (abajo > arriba) return {ok: false, texto: 'Abajo contaste ' + abajo + ' J, pero arriba había solo ' + arriba + ' J: sobran ' + (abajo - arriba) + ' J. No se puede crear energía.'};
+    return {ok: true, texto: 'Arriba: ' + arriba + ' J. Abajo: ' + mesa.map(function(c){ return c.value + ' J ' + (c.kind === 'ec' ? 'de cinética (' + c.text + ')' : 'de calor por roce'); }).join(' + ') + ' = ' + abajo + ' J. La energía se conservó.'};
+  }
+  function hayEscoba(j, ronda){
+    var n = ronda.table.length;
+    for (var mask = 1; mask < (1 << n); mask += 1) {
+      var elegidas = [];
+      for (var i = 0; i < n; i += 1) if (mask & (1 << i)) elegidas.push(i);
+      if (evaluarEscoba(j, ronda, elegidas).ok) return true;
+    }
+    return false;
+  }
+
+  // ---------- Ordená y Repartí: evaluar ----------
+  // Ordená: secuencia de índices (en el orden correcto, el paso i es el índice i).
+  function primerPasoMal(secuencia){ for (var i = 0; i < secuencia.length; i += 1) if (secuencia[i] !== i) return i; return -1; }
+  function malUbicadas(juego, ubicacion){ return juego.items.map(function(_, i){ return i; }).filter(function(i){ return ubicacion[i] !== undefined && ubicacion[i] !== juego.items[i].bin; }); }
+
+  // ---------- Generar y armar el contenido ----------
+  function barajar(n, random){
+    var orden = [];
+    for (var i = 0; i < n; i += 1) orden.push(i);
+    for (var k = n - 1; k > 0; k -= 1) {
+      var s = random();
+      if (!(s >= 0 && s < 1)) throw new Error('RNG must return a finite value in [0, 1).');
+      var r = Math.floor(s * (k + 1)), t = orden[k]; orden[k] = orden[r]; orden[r] = t;
+    }
+    // Nunca mostrar los pasos ya ordenados: si salió así, se rota uno.
+    if (orden.every(function(v, i){ return v === i; }) && n > 1) orden.push(orden.shift());
+    return orden;
+  }
+  // Valores generados para cada variante (el orden en que se muestran las cosas).
+  function generar(formato, juego, random){
+    if (formato === 'ordenar') return {order: barajar(juego.steps.length, random)};
+    if (formato === 'repartir') return {order: barajar(juego.items.length, random)};
+    if (formato === 'invernadero' || formato === 'viveres') return {};
+    return {tables: juego.rounds.map(function(r){ return barajar(r.table.length, random); })};
+  }
+  function esperado(formato, juego){
+    if (formato === 'ordenar') return juego.steps.length;
+    if (formato === 'repartir') return juego.items.length;
+    if (formato === 'invernadero' || formato === 'viveres') return juego.levels.length;
+    return juego.rounds.length;
+  }
+  function copia(v){ return JSON.parse(JSON.stringify(v)); }
+  // content.game que recibe la vista del alumno.
+  function contenidoJuego(formato, juego, presentacion, valores){
+    var base = {kind: KIND[formato], instructions: presentacion.instructions, statement: presentacion.statement};
+    if (formato === 'ordenar') { base.steps = copia(juego.steps); base.order = valores.order.slice(); return base; }
+    if (formato === 'repartir') { base.bins = copia(juego.bins); base.items = copia(juego.items); base.order = valores.order.slice(); return base; }
+    if (formato === 'invernadero' || formato === 'viveres') { base.levels = copia(juego.levels); return base; }
+    base.mode = juego.mode; base.target = juego.target; base.goalText = juego.goalText;
+    base.rounds = juego.rounds.map(function(r, i){
+      var orden = valores.tables && valores.tables[i] ? valores.tables[i] : r.table.map(function(_, k){ return k; });
+      return {hand: copia(r.hand), table: orden.map(function(k){ return copia(r.table[k]); })};
+    });
+    return base;
+  }
+  function formatoDeKind(kind){ return Object.keys(KIND).filter(function(f){ return KIND[f] === kind; })[0] || null; }
+
+  root.CRIOS_BASE_GAMES_LOGIC = Object.freeze({
+    FORMATOS: FORMATOS, KIND: KIND, MODOS: MODOS, LIMITES: LIMITES,
+    validar: validar, generar: generar, esperado: esperado, contenidoJuego: contenidoJuego, formatoDeKind: formatoDeKind,
+    evaluarEscoba: evaluarEscoba, hayEscoba: hayEscoba,
+    GRILLA: GRILLA, LANZADOR: LANZADOR, evaluarInvernadero: evaluarInvernadero, areaMaxima: areaMaxima, evaluarViveres: evaluarViveres, aciertaViveres: aciertaViveres, VIVERES_TRUCO: VIVERES_TRUCO, primerPasoMal: primerPasoMal, malUbicadas: malUbicadas,
+    leerNumero: leerNumero, verFraccion: verFraccion
+  });
+})(typeof window !== 'undefined' ? window : this);
+
+;
+/* ---- js/runtime/missions/base-games-handler.js ---- */
+/* CRIOS Runtime Missions - juegos de la base para cualquier asignatura
+ *
+ * Tres handlers con el mismo armado que "Pingüinos a la colonia":
+ *   crios.game.sequence → Ordená y ejecutá   (minijuego-ordenar,  unidad: pasos)
+ *   crios.game.sort     → Repartí en la base (minijuego-repartir, unidad: cosas)
+ *   crios.game.escoba   → La escoba          (minijuego-escoba,   unidad: rondas)
+ *   crios.game.greenhouse → El invernadero    (minijuego-invernadero, unidad: niveles)
+ *   crios.game.launcher → Víveres a la cumbre (minijuego-viveres,  unidad: niveles)
+ *
+ * Las reglas de cada juego (qué datos son válidos, cómo se evalúa una jugada)
+ * están en js/runtime/minigames/base-games-logic.js, que tiene que cargarse
+ * antes. La respuesta esperada es la cantidad de pasos, cosas o rondas: se
+ * entrega sola cuando el estudiante termina el juego.
+ */
+(function(){
+  'use strict';
+  var internal = window.__CRIOS_RUNTIME_MISSION_INTERNAL__;
+  if (!internal || typeof internal.validatePublishedMissionSpec !== 'function') throw new Error('Published mission spec module must load first.');
+  var L = window.CRIOS_BASE_GAMES_LOGIC;
+  if (!L) throw new Error('Base games logic must load before its handler.');
+  var C = internal.constants;
+  var E = C.errorCodes;
+  var VERSION = '1.0.0';
+  var DEFS = {
+    ordenar: {handlerId: 'crios.game.sequence', unidad: 'pasos'},
+    repartir: {handlerId: 'crios.game.sort', unidad: 'cosas'},
+    escoba: {handlerId: 'crios.game.escoba', unidad: 'rondas'},
+    invernadero: {handlerId: 'crios.game.greenhouse', unidad: 'niveles'},
+    viveres: {handlerId: 'crios.game.launcher', unidad: 'niveles'}
+  };
+
+  function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
+  function nonEmpty(value) { return typeof value === 'string' && value.trim() !== ''; }
+  function finite(value) { return typeof value === 'number' && Number.isFinite(value); }
+  function plainText(value, max) { return nonEmpty(value) && value.length <= (max || C.limits.TEMPLATE_MAX_LENGTH) && !/[<>{}]/.test(value); }
+  function escapeText(value) { return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+  function createHandler(formato) {
+    var def = DEFS[formato];
+    var ACTIVITY = L.FORMATOS[formato];
+    function validateMetadata(value, issues) {
+      if (!internal.exactKeys(value, ['activity', 'classification', 'map', 'narrative', 'number', 'shortTitle', 'title'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload.metadata', 'metadata keys are invalid.'); return; }
+      ['number', 'shortTitle', 'title'].forEach(function(key){ if (!nonEmpty(value[key])) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.' + key, key + ' is required.'); });
+      if (!internal.exactKeys(value.map, ['styleToken', 'subtitle', 'title']) || !nonEmpty(value.map.title) || !nonEmpty(value.map.subtitle) || !/^[a-z][a-z0-9-]*$/.test(value.map.styleToken || '')) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.map', 'map is invalid.');
+      if (!internal.exactKeys(value.classification, ['difficulty', 'level', 'subject', 'subtopic', 'topic']) || !finite(value.classification.difficulty)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.classification', 'classification is invalid.');
+      if (!internal.exactKeys(value.narrative, ['location', 'objective']) || !nonEmpty(value.narrative.location) || !nonEmpty(value.narrative.objective)) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.narrative', 'narrative is invalid.');
+      if (!internal.exactKeys(value.activity, ['durationMinutes', 'tags', 'type']) || value.activity.type !== ACTIVITY || !finite(value.activity.durationMinutes) || value.activity.durationMinutes <= 0 || !Array.isArray(value.activity.tags) || value.activity.tags.some(function(tag){ return !nonEmpty(tag); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.metadata.activity', 'activity is invalid.');
+    }
+    function validatePresentation(value, issues) {
+      if (!internal.exactKeys(value, ['ariaMessage', 'hint', 'instructions', 'statement']) || ['ariaMessage', 'hint', 'instructions', 'statement'].some(function(k){ return !plainText(value[k]); })) add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.presentation', 'presentation is invalid.');
+    }
+    function validateSpec(spec) {
+      var base = internal.validatePublishedMissionSpec(spec);
+      var issues = base.issues.slice();
+      if (!base.valid) return internal.validationResult(issues);
+      if (spec.handlerId !== def.handlerId) add(issues, E.MISSION_HANDLER_NOT_FOUND, '$.handlerId', 'Handler identity does not match.');
+      if (spec.handlerVersion !== VERSION) add(issues, E.MISSION_HANDLER_VERSION_UNSUPPORTED, '$.handlerVersion', 'Handler version does not match.');
+      if (!internal.exactKeys(spec.payload, ['game', 'metadata', 'presentation'])) { add(issues, E.MISSION_PAYLOAD_INCOMPLETE, '$.payload', 'Payload keys are invalid.'); return internal.validationResult(issues); }
+      validateMetadata(spec.payload.metadata, issues);
+      L.validar(formato, spec.payload.game).forEach(function(message){ add(issues, E.MISSION_PAYLOAD_INVALID, '$.payload.game', message); });
+      validatePresentation(spec.payload.presentation, issues);
+      return internal.validationResult(issues);
+    }
+    function materialize(spec) {
+      var validation = validateSpec(spec);
+      if (!validation.valid) { var invalid = new Error(validation.issues[0].message); invalid.code = validation.issues[0].code; throw invalid; }
+      var frozenSpec = internal.deepFreeze(internal.cloneStrict(spec, []));
+      var payload = frozenSpec.payload;
+      var metadata = payload.metadata;
+      function generate(random, variant) {
+        if (typeof random !== 'function') { var rngError = new Error('A seeded RNG function is required.'); rngError.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw rngError; }
+        var values;
+        try { values = L.generar(formato, payload.game, random); }
+        catch (error) { var e = new Error(error.message); e.code = E.NONDETERMINISTIC_GENERATION_UNDECLARED; throw e; }
+        return internal.deepFreeze({variant: variant, handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, values: values, expected: L.esperado(formato, payload.game), required: [], alternatives: [], hint: payload.presentation.hint});
+      }
+      function content(generated) {
+        var values = generated && generated.values;
+        if (!values || typeof values !== 'object') { var stateError = new Error('Generated state is invalid.'); stateError.code = E.MISSION_MATERIALIZATION_FAILED; throw stateError; }
+        return internal.deepFreeze({text: escapeText(payload.presentation.statement), question: payload.presentation.instructions, svg: '',
+          game: L.contenidoJuego(formato, payload.game, payload.presentation, values)});
+      }
+      return internal.deepFreeze({id: frozenSpec.missionId, numero: metadata.number, titulo: metadata.title, nombreCorto: metadata.shortTitle, mapa: {titulo: metadata.map.title, subtitulo: metadata.map.subtitle, clase: metadata.map.styleToken}, clasificacion: {materia: metadata.classification.subject, tema: metadata.classification.topic, subtema: metadata.classification.subtopic, nivel: metadata.classification.level, dificultad: metadata.classification.difficulty}, narrativa: {ubicacion: metadata.narrative.location, objetivo: metadata.narrative.objective}, tipoActividad: metadata.activity.type, duracionEstimadaMinutos: metadata.activity.durationMinutes, etiquetas: metadata.activity.tags, mensajeAria: payload.presentation.ariaMessage, ejemploProcedimiento: '', unidad: def.unidad, handlerId: frozenSpec.handlerId, handlerVersion: frozenSpec.handlerVersion, generar: generate, contenido: content});
+    }
+    return internal.deepFreeze({handlerId: def.handlerId, handlerVersion: VERSION, validateSpec: validateSpec, materialize: materialize});
+  }
+
+  internal.createBaseGameHandlers = function(){ return ['ordenar', 'repartir', 'escoba', 'invernadero', 'viveres'].map(createHandler); };
+})();
+
+;
+/* ---- js/runtime/minigames/base-games-view.js ---- */
+/* CRIOS — vista de los juegos de la base: Ordená y ejecutá, Repartí en la base y La escoba
+ *
+ * mount(host, game, {onWin, onEvent}) dibuja el juego que indique game.kind
+ * (base-sequence, base-sort, base-escoba, base-greenhouse o base-launcher) y devuelve {engine, destroy}.
+ * Arriba van las instrucciones, después A.R.I.A. (que cambia de frase y se
+ * mueve mientras habla) y debajo el tablero. Cada error muestra un cartel que
+ * explica qué pasó; al terminar se llama onWin(cantidad) con la cantidad de
+ * pasos, cosas o rondas, que es la respuesta esperada de la misión.
+ *
+ * createEngine(game) es la lógica sin DOM, para las pruebas.
+ */
+(function(root){
+  'use strict';
+  var L = root.CRIOS_BASE_GAMES_LOGIC;
+
+  // ---------- Motores ----------
+  function sequenceEngine(game){
+    var state;
+    function reset(){ state = {program: [], locked: 0, tries: 0, won: false}; }
+    reset();
+    return {
+      get state(){ return state; },
+      pending: function(){ return game.order.filter(function(i){ return state.program.indexOf(i) === -1; }); },
+      add: function(i){ if (state.won || state.program.indexOf(i) !== -1 || !game.steps[i]) return false; state.program.push(i); return true; },
+      remove: function(pos){ if (state.won || pos < state.locked || pos >= state.program.length) return false; state.program.splice(pos, 1); return true; },
+      run: function(){
+        if (state.won) return {type: 'ignored'};
+        if (state.program.length < game.steps.length) return {type: 'incomplete', missing: game.steps.length - state.program.length};
+        state.tries += 1;
+        var bad = L.primerPasoMal(state.program);
+        if (bad === -1) { state.locked = state.program.length; state.won = true; return {type: 'won'}; }
+        var wrong = state.program[bad];
+        state.locked = bad;
+        state.program = state.program.slice(0, bad);
+        return {type: 'wrong', position: bad, step: game.steps[wrong], expected: game.steps[bad]};
+      },
+      reset: reset
+    };
+  }
+  function sortEngine(game){
+    var state;
+    function reset(){ state = {placed: {}, locked: {}, tries: 0, won: false}; }
+    reset();
+    return {
+      get state(){ return state; },
+      put: function(i, bin){ if (state.won || state.locked[i] || !game.items[i] || !game.bins.some(function(b){ return b.key === bin; })) return false; state.placed[i] = bin; return true; },
+      takeBack: function(i){ if (state.won || state.locked[i]) return false; delete state.placed[i]; return true; },
+      check: function(){
+        if (state.won) return {type: 'ignored'};
+        var missing = game.items.length - Object.keys(state.placed).length;
+        if (missing) return {type: 'incomplete', missing: missing};
+        state.tries += 1;
+        var wrong = L.malUbicadas(game, state.placed);
+        game.items.forEach(function(_, i){ if (wrong.indexOf(i) === -1) state.locked[i] = true; });
+        if (!wrong.length) { state.won = true; return {type: 'won'}; }
+        var first = wrong[0];
+        var label = function(key){ return game.bins.filter(function(b){ return b.key === key; })[0].label; };
+        var result = {type: 'wrong', count: wrong.length, item: game.items[first], putIn: label(state.placed[first]), belongs: label(game.items[first].bin)};
+        wrong.forEach(function(i){ delete state.placed[i]; });
+        return result;
+      },
+      reset: reset
+    };
+  }
+  function escobaEngine(game){
+    var state;
+    function reset(){ state = {round: 0, chosen: [], tries: 0, won: false, done: []}; }
+    reset();
+    return {
+      get state(){ return state; },
+      current: function(){ return game.rounds[state.round] || null; },
+      toggle: function(i){
+        var r = game.rounds[state.round];
+        if (state.won || !r || !r.table[i]) return false;
+        var at = state.chosen.indexOf(i);
+        if (at === -1) state.chosen.push(i); else state.chosen.splice(at, 1);
+        state.chosen.sort(function(a, b){ return a - b; });
+        return true;
+      },
+      play: function(){
+        if (state.won) return {type: 'ignored'};
+        var r = game.rounds[state.round];
+        var res = L.evaluarEscoba(game, r, state.chosen);
+        if (res.vacio) return {type: 'incomplete', text: res.texto};
+        state.tries += 1;
+        if (!res.ok) return {type: 'wrong', text: res.texto};
+        state.done.push(res.texto);
+        state.round += 1; state.chosen = [];
+        if (state.round >= game.rounds.length) { state.won = true; return {type: 'won', text: res.texto}; }
+        return {type: 'right', text: res.texto};
+      },
+      reset: reset
+    };
+  }
+
+  function greenhouseEngine(game){
+    var state;
+    function reset(){ state = {level: 0, a: null, b: null, phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    function rect(){
+      var n = nivel();
+      if (state.a && state.b) return {r0: Math.min(state.a[0], state.b[0]), r1: Math.max(state.a[0], state.b[0]), c0: Math.min(state.a[1], state.b[1]), c1: Math.max(state.a[1], state.b[1])};
+      if (n.plans && state.plan !== undefined && state.plan !== null) { var pl = n.plans[state.plan]; return {r0: pl.r0, r1: pl.r1, c0: pl.c0, c1: pl.c1}; }
+      return null;
+    }
+    return {
+      get state(){ return state; }, nivel: nivel, rect: rect,
+      tap: function(r, c){
+        var n = nivel();
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (n.plans) return {type: 'note', text: 'En este nivel no se dibuja: elegí uno de los dos planos.'};
+        if ((n.rocks || []).some(function(p){ return p[0] === r && p[1] === c; })) return {type: 'note', text: 'Ahí hay una piedra.'};
+        state.phase = 'aim';
+        if (!state.a || state.b) { state.a = [r, c]; state.b = null; return {type: 'corner', first: true}; }
+        state.b = [r, c]; return {type: 'corner', first: false};
+      },
+      choosePlan: function(i){ var n = nivel(); if (!n.plans || !n.plans[i] || state.won || state.phase === 'levelWin') return false; state.plan = i; state.phase = 'aim'; return true; },
+      clear: function(){ if (state.phase === 'levelWin' || state.won) return; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; },
+      build: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        var r = rect();
+        if (!r) return {type: 'note', text: nivel().plans ? 'Primero elegí un plano.' : (state.a ? 'Falta la esquina opuesta.' : 'Primero marcá el invernadero en el terreno.')};
+        var ev = L.evaluarInvernadero(nivel(), r);
+        if (ev.aviso) return {type: 'note', text: ev.aviso};
+        state.tries += 1; state.last = ev;
+        if (!ev.ok) { state.phase = 'done'; return {type: 'wrong', result: ev}; }
+        if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', result: ev}; }
+        state.phase = 'levelWin'; return {type: 'level', result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
+  function launcherEngine(game){
+    var state;
+    function reset(){ state = {level: 0, b: 4, used: 0, ghosts: [], phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    return {
+      get state(){ return state; }, nivel: nivel,
+      setB: function(delta){
+        if (state.won || state.phase === 'levelWin') return false;
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        state.b = Math.max(L.LANZADOR.bMin, Math.min(L.LANZADOR.bMax, state.b + delta)); state.phase = 'aim'; return true;
+      },
+      launch: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        var n = nivel(), ev = L.evaluarViveres(n, state.b);
+        state.tries += 1; state.used += 1; state.last = {b: state.b, result: ev};
+        if (ev.ok) {
+          if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', b: state.b}; }
+          state.phase = 'levelWin'; return {type: 'level', b: state.b};
+        }
+        state.ghosts.push(state.b);
+        if (state.used >= n.crates) { state.phase = 'out'; return {type: 'out', b: state.b, result: ev}; }
+        state.phase = 'miss'; return {type: 'wrong', b: state.b, result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.used = 0; state.ghosts = []; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
+  function createEngine(game){
+    if (game.kind === 'base-sequence') return sequenceEngine(game);
+    if (game.kind === 'base-sort') return sortEngine(game);
+    if (game.kind === 'base-escoba') return escobaEngine(game);
+    if (game.kind === 'base-greenhouse') return greenhouseEngine(game);
+    if (game.kind === 'base-launcher') return launcherEngine(game);
+    throw new Error('Unknown base game: ' + game.kind);
+  }
+  function total(game){
+    if (game.kind === 'base-sequence') return game.steps.length;
+    if (game.kind === 'base-sort') return game.items.length;
+    if (game.kind === 'base-greenhouse' || game.kind === 'base-launcher') return game.levels.length;
+    return game.rounds.length;
+  }
+
+  // ---------- Frases de A.R.I.A. ----------
+  var LINES = {
+    'base-sequence': {
+      start: ['Los pasos se mezclaron. Tocalos en el orden en que hay que hacerlos y después ejecutá.', 'Armá el programa de abajo hacia la máquina: el primer paso que toques es el primero que corre.', 'Pensá qué tiene que pasar antes de qué. Si te equivocás, la máquina se traba y te digo dónde.'],
+      add: ['Va quedando. ¿Cuál sigue?', 'Bien, agregado. Fijate qué necesita estar hecho antes del próximo.', 'Si te arrepentís, tocá un paso del programa y vuelve a la mesa.', 'Un paso más. No hay apuro.'],
+      wrong: ['Uy, se trabó. Mirá el cartel: ahí está el motivo.', 'Los pasos de antes quedaron bien y se guardaron. Seguí desde ahí.', 'No pasa nada, así se depura un programa: paso por paso.', 'Leé por qué no iba ahí y probá de nuevo.'],
+      incomplete: ['Todavía faltan pasos en el programa.', 'Para ejecutar tienen que estar todos los pasos.'],
+      win: ['¡Corrió entero! Módulo recuperado.', '¡Impecable! Todos los pasos en orden.', '¡Listo! La secuencia funcionó de punta a punta.']
+    },
+    'base-sort': {
+      start: ['Hay que repartir todo en los módulos. Elegí una cosa y después tocá su módulo.', 'Cada módulo tiene su regla escrita. Leela antes de mandar algo ahí.', 'Cuando esté todo repartido, cerrá las escotillas y reviso.'],
+      put: ['Anotado. ¿Qué sigue?', 'Bien, va para ahí. Si dudás, releé la regla del módulo.', 'Si te equivocaste, tocá la cosa en el módulo y vuelve a la mesa.', 'Seguimos repartiendo.'],
+      wrong: ['Algo quedó mal ubicado y volvió a la mesa. Mirá el cartel.', 'Lo que estaba bien quedó trabado en su lugar. Revisá lo que volvió.', 'Casi. Leé por qué no iba ahí y probá otra vez.', 'Las escotillas no cierran si hay algo fuera de lugar.'],
+      incomplete: ['Todavía quedan cosas en la mesa.', 'Repartí todo antes de cerrar las escotillas.'],
+      win: ['¡Escotillas cerradas! Todo en su módulo.', '¡Perfecto! La base quedó ordenada.', '¡Listo! Cada cosa está donde tiene que estar.']
+    },
+    'base-escoba': {
+      start: ['Tu carta tiene que llegar justo al objetivo juntándola con cartas de la mesa.', 'Elegí una o varias cartas de la mesa y cantá ¡Escoba! cuando creas que llega justo.', 'No te muestro la suma: hacela vos. Si no llega, te digo cuánto falta o cuánto sobra.'],
+      toggle: ['Bien, ¿llega justo?', 'Pensalo antes de cantar.', 'Podés sacar una carta tocándola de nuevo.', 'Fijate el objetivo de arriba.'],
+      wrong: ['No llegó justo. Mirá el cartel.', 'Casi. El cartel te dice qué falta o qué sobra.', 'Probá cambiando una sola carta.', 'Respirá y hacé la cuenta de nuevo.'],
+      right: ['¡Escoba! Vamos con la próxima mano.', '¡Justo! Nueva mano.', '¡Bien ahí! Seguimos.'],
+      incomplete: ['Elegí al menos una carta de la mesa.'],
+      win: ['¡Todas las manos hechas! Módulo recuperado.', '¡Escoba en todas! Excelente.', '¡Listo! Llegaste justo en todas las rondas.']
+    },
+    'base-greenhouse': {
+      start: ['Tocá una casilla del terreno: va a ser una esquina. Después tocá la esquina opuesta.', 'Cada casilla es 1 m por 1 m. Pensá qué largo por qué ancho da la superficie pedida.', 'Dos cuentas: la superficie (largo por ancho) y la vuelta del caño (los cuatro lados).'],
+      corner1: ['Ahora tocá la esquina opuesta, en diagonal.', 'Mové el mouse y mirá la sombra: así queda tu invernadero.', 'Falta la esquina de enfrente.'],
+      corner2: ['Antes de construir: ¿da la superficie? ¿Alcanza el caño para dar la vuelta?', 'Si no te convence, tocá Borrar y probá otra forma.', 'Sumá los cuatro lados, no solo dos.'],
+      planStart: ['Hay dos planos con la misma superficie, pero a uno no le alcanza el caño. Elegí el que se puede construir.', 'Lo que cambia entre los dos planos es el borde. Elegí uno y revisalo.'],
+      plan: ['Sumá la vuelta completa de ese plano: ¿alcanza el caño?', 'Los dos tienen la misma superficie. Lo que cambia es el borde.', 'Contá lado por lado antes de construir.'],
+      note: ['Ojo: leé el cartel.', 'Probá en otro lugar.'],
+      wrong: ['No pasa nada, así se aprende. Leé el cartel y probá otra forma.', 'Casi. El cartel te dice qué cuenta no dio.', 'Probá cambiando el largo y el ancho, sin cambiar la superficie.', 'Los ingenieros también prueban varias veces.'],
+      level: ['¡Invernadero en marcha! Leé el cartel y pasá al siguiente nivel.', '¡Bien ahí! La Dra. Sosa ya está plantando.', '¡Funcionó! Hay algo para pensar en el cartel.'],
+      win: ['¡Todos los invernaderos funcionando! Módulo recuperado.', '¡Excelente! La base tiene verduras para todo el invierno.', '¡Lo lograste en todos los niveles!']
+    },
+    'base-launcher': {
+      start: ['El número amarillo controla el lanzador. Cambialo con − y + y ¡lanzá!', 'La primera caja es para mirar qué pasa. Cada tiro deja una línea punteada.', 'h(x) = −x² + b·x: vos elegís b.'],
+      setB: ['Cuando quieras, ¡lanzá!', 'Un número más grande manda la caja más lejos y más alto.', 'Compará con tu tiro anterior: ¿te faltó o te pasaste?'],
+      wrong: ['Mirá el cartel: ahí te cuento qué pasó.', 'Casi. Ajustá el número.', 'Cada tiro errado es un dato: ¿qué relación ves entre el número y dónde cae?', 'Mirá dónde cayó y con qué número la tiraste.'],
+      out: ['Se terminaron las cajas, pero te explico el truco. Te llegan cajas nuevas.', 'Leé el truco del cartel y probá de nuevo.'],
+      level: ['¡Entrega completa! Leé el cartel y pasá al siguiente nivel.', '¡Justo! Ahí está el truco: leé el cartel.', '¡Bien ahí! El refugio tiene víveres.'],
+      win: ['¡Todas las entregas hechas! Módulo recuperado.', '¡Excelente! Llegaron todos los víveres.', '¡Lo lograste en todos los niveles!']
+    }
+  };
+
+  // ---------- DOM ----------
+  function el(tag, cls, text){ var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+  function btn(cls, text, onClick){ var b = el('button', 'btn ' + (cls || ''), text); b.type = 'button'; b.addEventListener('click', onClick); return b; }
+  function arrow(v){
+    var NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), len = Math.sqrt(v[0] * v[0] + v[1] * v[1]) || 1;
+    var ux = v[0] / len, uy = -v[1] / len, x = ux * 16, y = uy * 16, bx = x - ux * 7, by = y - uy * 7;
+    s.setAttribute('viewBox', '-20 -20 40 40'); s.setAttribute('class', 'bg-arrow'); s.setAttribute('aria-hidden', 'true');
+    var line = document.createElementNS(NS, 'line'), head = document.createElementNS(NS, 'polygon');
+    line.setAttribute('x1', String(-x)); line.setAttribute('y1', String(-y)); line.setAttribute('x2', String(bx)); line.setAttribute('y2', String(by));
+    head.setAttribute('points', [x, y, bx - uy * 5, by + ux * 5, bx + uy * 5, by - ux * 5].map(function(n){ return n.toFixed(1); }).join(' '));
+    s.appendChild(line); s.appendChild(head); return s;
+  }
+
+  function mount(container, game, options){
+    var opts = options || {};
+    var engine = createEngine(game);
+    var lines = LINES[game.kind], talk = 0, timer = 0;
+    container.replaceChildren();
+    var box = el('div', 'bg-game bg-' + game.kind);
+    var instructions = el('div', 'bg-instructions', game.instructions || '');
+    var aria = el('div', 'bg-aria');
+    var face = el('div', 'bg-aria-face', 'A');
+    var say = el('div', 'bg-aria-bubble');
+    aria.appendChild(face); aria.appendChild(say);
+    var board = el('div', 'bg-board');
+    var banner = el('div', 'bg-banner'); banner.setAttribute('role', 'status');
+    box.appendChild(instructions); box.appendChild(aria); box.appendChild(banner); box.appendChild(board);
+    container.appendChild(box);
+
+    function speak(kind){
+      var arr = lines[kind] || lines.start;
+      say.textContent = arr[talk % arr.length]; talk += 1;
+      aria.classList.remove('is-talking'); void aria.offsetWidth; aria.classList.add('is-talking');
+      clearTimeout(timer); timer = setTimeout(function(){ aria.classList.remove('is-talking'); }, 1600);
+    }
+    function show(text, kind){ banner.textContent = text || ''; banner.className = 'bg-banner' + (text ? ' show ' + (kind || '') : ''); }
+    function emit(result){ if (typeof opts.onEvent === 'function') opts.onEvent(result, engine.state); }
+    function win(){ if (typeof opts.onWin === 'function') opts.onWin(total(game)); }
+
+    // ----- Ordená y ejecutá -----
+    function renderSequence(){
+      var s = engine.state;
+      board.replaceChildren();
+      var program = el('ol', 'bg-program');
+      for (var p = 0; p < game.steps.length; p += 1) {
+        var idx = s.program[p];
+        var slot = el('li', 'bg-slot' + (p < s.locked ? ' is-locked' : '') + (idx === undefined ? ' is-empty' : ''));
+        slot.appendChild(el('span', 'bg-slot-n', String(p + 1)));
+        if (idx !== undefined) {
+          var t = el('span', 'bg-slot-text', game.steps[idx].text);
+          slot.appendChild(t);
+          if (p < s.locked && game.steps[idx].reveal) slot.appendChild(el('span', 'bg-reveal', game.steps[idx].reveal));
+          if (p >= s.locked && !s.won) (function(pos){ slot.tabIndex = 0; slot.setAttribute('role', 'button'); slot.title = 'Sacar del programa'; slot.addEventListener('click', function(){ if (engine.remove(pos)) { speak('add'); renderSequence(); } }); })(p);
+        }
+        program.appendChild(slot);
+      }
+      var pool = el('div', 'bg-pool');
+      engine.pending().forEach(function(i){
+        pool.appendChild(btn('secondary bg-card', game.steps[i].text, function(){ if (engine.add(i)) { show(''); speak('add'); renderSequence(); } }));
+      });
+      board.appendChild(el('div', 'bg-label', 'PROGRAMA'));
+      board.appendChild(program);
+      if (!s.won) { board.appendChild(el('div', 'bg-label', 'PASOS EN LA MESA · tocalos en orden')); board.appendChild(pool); }
+      var run = btn('bg-go', s.won ? 'Ejecutado' : '▶ Ejecutar', function(){
+        var r = engine.run(); emit(r);
+        if (r.type === 'incomplete') { show('Faltan ' + r.missing + (r.missing === 1 ? ' paso' : ' pasos') + ' en el programa.', 'warn'); speak('incomplete'); }
+        if (r.type === 'wrong') { show('Se trabó en el paso ' + (r.position + 1) + ': «' + r.step.text + '» no va ahí. En ese lugar va el paso que cumple esto: ' + r.expected.why, 'bad'); speak('wrong'); }
+        if (r.type === 'won') { show('¡La secuencia corrió entera!', 'ok'); speak('win'); win(); }
+        renderSequence();
+      });
+      run.disabled = s.won;
+      board.appendChild(run);
+    }
+
+    // ----- Repartí en la base -----
+    var selected = null;
+    function renderSort(){
+      var s = engine.state;
+      board.replaceChildren();
+      var pool = el('div', 'bg-pool');
+      game.order.forEach(function(i){
+        if (s.placed[i] !== undefined) return;
+        var b = btn('secondary bg-card' + (selected === i ? ' is-selected' : ''), game.items[i].text, function(){ selected = selected === i ? null : i; renderSort(); });
+        b.setAttribute('aria-pressed', String(selected === i));
+        pool.appendChild(b);
+      });
+      var bins = el('div', 'bg-bins');
+      game.bins.forEach(function(bin){
+        var mod = el('div', 'bg-bin' + (selected !== null ? ' is-target' : ''));
+        var head = btn('bg-bin-head', bin.label, function(){
+          if (selected === null) { show('Primero elegí una cosa de la mesa.', 'warn'); return; }
+          if (engine.put(selected, bin.key)) { selected = null; show(''); speak('put'); renderSort(); }
+        });
+        mod.appendChild(head);
+        mod.appendChild(el('div', 'bg-bin-rule', bin.rule));
+        var list = el('div', 'bg-bin-items');
+        game.order.forEach(function(i){
+          if (s.placed[i] !== bin.key) return;
+          var chip = el('span', 'bg-chip' + (s.locked[i] ? ' is-locked' : ''), game.items[i].text);
+          if (!s.locked[i] && !s.won) { chip.tabIndex = 0; chip.setAttribute('role', 'button'); chip.title = 'Devolver a la mesa'; chip.addEventListener('click', function(){ if (engine.takeBack(i)) { speak('put'); renderSort(); } }); }
+          list.appendChild(chip);
+        });
+        mod.appendChild(list);
+        bins.appendChild(mod);
+      });
+      if (!s.won && pool.childNodes.length) { board.appendChild(el('div', 'bg-label', 'EN LA MESA · elegí una y tocá su módulo')); board.appendChild(pool); }
+      board.appendChild(bins);
+      var check = btn('bg-go', s.won ? 'Escotillas cerradas' : '🔒 Cerrar escotillas', function(){
+        var r = engine.check(); emit(r);
+        if (r.type === 'incomplete') { show('Quedan ' + r.missing + (r.missing === 1 ? ' cosa' : ' cosas') + ' en la mesa.', 'warn'); speak('incomplete'); }
+        if (r.type === 'wrong') { show((r.count === 1 ? 'Una cosa quedó mal ubicada y volvió a la mesa: «' : r.count + ' cosas quedaron mal ubicadas y volvieron a la mesa. Por ejemplo: «') + r.item.text + '» no va en ' + r.putIn + '. ' + r.item.why, 'bad'); speak('wrong'); }
+        if (r.type === 'won') { show('¡Todo en su módulo!', 'ok'); speak('win'); win(); }
+        renderSort();
+      });
+      check.disabled = s.won;
+      board.appendChild(check);
+    }
+
+    // ----- La escoba -----
+    function card(c, cls){
+      var b = el('span', 'bg-escoba-card ' + (cls || ''));
+      var label = c.label || (game.mode === 'energia' && c.kind ? (c.kind === 'ec' ? 'LLEGA ABAJO A' : 'SE PIERDE EN ROCE') : '');
+      if (label) b.appendChild(el('span', 'bg-escoba-label', label));
+      b.appendChild(el('span', 'bg-escoba-text', c.text));
+      if (game.mode === 'vector' && Array.isArray(c.value)) b.appendChild(arrow(c.value));
+      return b;
+    }
+    function renderEscoba(){
+      var s = engine.state, r = engine.current();
+      board.replaceChildren();
+      var goal = el('div', 'bg-goal');
+      goal.appendChild(el('span', 'bg-goal-k', 'OBJETIVO'));
+      goal.appendChild(el('span', 'bg-goal-v', game.goalText));
+      goal.appendChild(el('span', 'bg-goal-r', 'Mano ' + Math.min(s.round + 1, game.rounds.length) + ' de ' + game.rounds.length));
+      board.appendChild(goal);
+      if (!r) { board.appendChild(el('ul', 'bg-done')); s.done.forEach(function(t){ board.lastChild.appendChild(el('li', '', t)); }); return; }
+      board.appendChild(el('div', 'bg-label', game.mode === 'energia' ? 'ARRIBA, EL TRINEO' : 'TU CARTA · siempre entra'));
+      board.appendChild(card(r.hand, 'is-hand'));
+      board.appendChild(el('div', 'bg-label', game.mode === 'energia' ? 'ABAJO · elegí una velocidad y el calor por roce' : 'LA MESA · elegí las que juntás con tu carta'));
+      var table = el('div', 'bg-table');
+      r.table.forEach(function(c, i){
+        var on = s.chosen.indexOf(i) !== -1;
+        var b = el('button', 'bg-escoba-pick' + (on ? ' is-on' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(on));
+        b.appendChild(card(c));
+        b.addEventListener('click', function(){ if (engine.toggle(i)) { speak('toggle'); renderEscoba(); } });
+        table.appendChild(b);
+      });
+      board.appendChild(table);
+      board.appendChild(btn('bg-go', '🧹 ¡Escoba!', function(){
+        var res = engine.play(); emit(res);
+        if (res.type === 'incomplete') { show(res.text, 'warn'); speak('incomplete'); }
+        if (res.type === 'wrong') { show(res.text, 'bad'); speak('wrong'); }
+        if (res.type === 'right') { show('¡Escoba! ' + res.text, 'ok'); speak('right'); }
+        if (res.type === 'won') { show('¡Escoba! ' + res.text, 'ok'); speak('win'); win(); }
+        renderEscoba();
+      }));
+    }
+
+
+    // ----- El invernadero -----
+    var hov = null;
+    function renderGreenhouse(){
+      var s = engine.state, n = engine.nivel(), G = L.GRILLA, r = engine.rect();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Caño: ' + n.stock + ' m' + (n.area !== null ? ' · Pide: ' + n.area + ' m²' : '')));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var preview = r;
+      if (!preview && s.a && hov && !n.plans) preview = {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])};
+      var grid = el('div', 'bg-grid'); grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', 'Terreno de ' + G.ancho + ' por ' + G.alto + ' metros. Cada casilla es 1 m por 1 m');
+      var ok = s.phase === 'levelWin' || s.phase === 'won';
+      for (var y = 0; y < G.alto; y += 1) for (var x = 0; x < G.ancho; x += 1) (function(row, col){
+        var rock = (n.rocks || []).some(function(p){ return p[0] === row && p[1] === col; });
+        var inR = preview && row >= preview.r0 && row <= preview.r1 && col >= preview.c0 && col <= preview.c1;
+        var first = s.a && !s.b && s.a[0] === row && s.a[1] === col;
+        var cell = el('button', 'bg-cell' + (rock ? ' is-rock' : '') + (inR ? (r ? ' is-in' : ' is-shade') : '') + (inR && ok ? ' is-plant' : '') + (first ? ' is-first' : ''), rock ? '●' : (inR && ok ? '♣' : ''));
+        cell.type = 'button'; cell.setAttribute('aria-label', 'Fila ' + (row + 1) + ', columna ' + (col + 1) + (rock ? ', piedra' : ''));
+        cell.addEventListener('click', function(){ var res = engine.tap(row, col); hov = null; if (res.type === 'note') { show(res.text, 'warn'); speak('note'); } else if (res.type === 'corner') { show(''); speak(res.first ? 'corner1' : 'corner2'); } renderGreenhouse(); });
+        cell.addEventListener('mouseenter', function(){ if (s.a && !s.b && !n.plans) { hov = [row, col]; renderGreenhouseShade(); } });
+        grid.appendChild(cell);
+      })(y, x);
+      board.appendChild(grid);
+      var dims = r ? (r.c1 - r.c0 + 1) + ' × ' + (r.r1 - r.r0 + 1) + ' m' : (preview ? (preview.c1 - preview.c0 + 1) + ' × ' + (preview.r1 - preview.r0 + 1) + ' m' : '— × —');
+      var bar = el('div', 'bg-bar');
+      bar.appendChild(el('span', 'bg-dims', 'Tu plano: ' + dims));
+      if (n.plans) n.plans.forEach(function(pl, i){
+        var b = btn('secondary' + (s.plan === i ? ' is-selected' : ''), 'Plano ' + pl.id + ' · de ' + pl.who, function(){ if (engine.choosePlan(i)) { show(''); speak('plan'); renderGreenhouse(); } });
+        bar.appendChild(b);
+      });
+      else bar.appendChild(btn('secondary', 'Borrar', function(){ engine.clear(); hov = null; show(''); renderGreenhouse(); }));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak(engine.nivel().plans ? 'planStart' : 'start'); renderGreenhouse(); }));
+      else {
+        var go = btn('bg-go', '¡Construir!', function(){
+          var res = engine.build(); emit(res);
+          if (res.type === 'note') { show(res.text, 'warn'); speak('note'); }
+          if (res.type === 'wrong') { show(res.result.titulo + ' ' + res.result.cuenta + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+          if (res.type === 'level' || res.type === 'won') {
+            var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+            show(res.result.titulo + ' ' + res.result.cuenta + '.' + lesson, 'ok'); speak(res.type === 'won' ? 'win' : 'level');
+            if (res.type === 'won') win();
+          }
+          renderGreenhouse();
+        });
+        go.disabled = s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    // Solo la sombra al mover el mouse, sin rearmar todo (si no, se pierde el hover).
+    function renderGreenhouseShade(){
+      var s = engine.state, G = L.GRILLA, cells = board.querySelectorAll('.bg-cell');
+      var pv = s.a && hov ? {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])} : null;
+      Array.prototype.forEach.call(cells, function(cell, i){
+        var row = Math.floor(i / G.ancho), col = i % G.ancho;
+        cell.classList.toggle('is-shade', Boolean(pv && row >= pv.r0 && row <= pv.r1 && col >= pv.c0 && col <= pv.c1));
+      });
+      var d = board.querySelector('.bg-dims');
+      if (d && pv) d.textContent = 'Tu plano: ' + (pv.c1 - pv.c0 + 1) + ' × ' + (pv.r1 - pv.r0 + 1) + ' m';
+    }
+
+    // ----- Víveres a la cumbre -----
+    var flying = 0;
+    function curvePath(b, upto){
+      var pts = [];
+      for (var i = 0; i <= 40; i += 1) { var x = upto * i / 40; pts.push(sx(x).toFixed(1) + ' ' + sy(x * (b - x)).toFixed(1)); }
+      return 'M ' + pts.join(' L ');
+    }
+    function sx(x){ return 30 + x * 40; }
+    function sy(h){ return 250 - h * 4.6; }
+    function svgEl(tag, attrs){ var n = document.createElementNS('http://www.w3.org/2000/svg', tag); Object.keys(attrs).forEach(function(k){ n.setAttribute(k, String(attrs[k])); }); return n; }
+    function renderLauncher(flyB, progress){
+      var s = engine.state, n = engine.nivel();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Cajas: ' + Math.max(0, n.crates - (s.phase === 'out' ? n.crates : s.used)) + ' de ' + n.crates));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var svg = svgEl('svg', {viewBox: '0 0 540 280', class: 'bg-sky', role: 'img', 'aria-label': 'Campo de tiro de 0 a 12 metros'});
+      svg.appendChild(svgEl('rect', {x: 0, y: 250, width: 540, height: 30, class: 'bg-ground'}));
+      [10, 20, 30].forEach(function(h){ svg.appendChild(svgEl('line', {x1: 0, y1: sy(h), x2: 540, y2: sy(h), class: 'bg-hline'})); var ht = svgEl('text', {x: 4, y: sy(h) - 3, class: 'bg-ghost-t bg-hline-t'}); ht.textContent = h + ' m'; svg.appendChild(ht); });
+      for (var x = 0; x <= 12; x += 1) { svg.appendChild(svgEl('line', {x1: sx(x), y1: 250, x2: sx(x), y2: 256, class: 'bg-tick'})); var t = svgEl('text', {x: sx(x), y: 272, class: 'bg-tick-t'}); t.textContent = String(x); svg.appendChild(t); }
+      var hutX = n.kind === 'hut' ? n.target : (n.kind === 'both' ? 2 * n.target : null);
+      if (hutX !== null) { svg.appendChild(svgEl('rect', {x: sx(hutX) - 13, y: 232, width: 26, height: 18, class: 'bg-hut'})); svg.appendChild(svgEl('polygon', {points: (sx(hutX) - 17) + ',232 ' + sx(hutX) + ',218 ' + (sx(hutX) + 17) + ',232', class: 'bg-roof'})); }
+      if (n.kind !== 'hut') { var dy = sy(n.target * n.target); svg.appendChild(svgEl('circle', {cx: sx(n.target), cy: dy, r: 14, class: 'bg-drone-ring'})); svg.appendChild(svgEl('rect', {x: sx(n.target) - 10, y: dy - 5, width: 20, height: 10, rx: 3, class: 'bg-drone'})); }
+      s.ghosts.forEach(function(g){ svg.appendChild(svgEl('path', {d: curvePath(g, g), class: 'bg-ghost'})); var gt = svgEl('text', {x: sx(Math.min(g, 12.5)), y: 244, class: 'bg-ghost-t'}); gt.textContent = String(g); svg.appendChild(gt); });
+      if (flyB !== undefined) {
+        var upto = flyB * progress, hx = upto * (flyB - upto);
+        svg.appendChild(svgEl('path', {d: curvePath(flyB, upto), class: 'bg-trail'}));
+        svg.appendChild(svgEl('rect', {x: sx(upto) - 7, y: sy(hx) - 7, width: 14, height: 14, rx: 2, class: 'bg-crate'}));
+      } else if (s.last && (s.phase === 'levelWin' || s.phase === 'won')) svg.appendChild(svgEl('path', {d: curvePath(s.last.b, s.last.b), class: 'bg-trail'}));
+      svg.appendChild(svgEl('rect', {x: 14, y: 238, width: 22, height: 12, rx: 3, class: 'bg-cannon'}));
+      board.appendChild(svg);
+      var bar = el('div', 'bg-bar bg-formula');
+      bar.appendChild(el('span', 'bg-formula-t', 'h(x) = −x² +'));
+      var busy = flyB !== undefined;
+      var dec = btn('secondary', '−', function(){ if (engine.setB(-1)) { show(''); speak('setB'); renderLauncher(); } }); dec.setAttribute('aria-label', 'Bajar el número del lanzador'); dec.disabled = busy || s.won || s.phase === 'levelWin';
+      var out = el('output', 'bg-formula-b', String(s.b)); out.setAttribute('aria-label', 'Número del lanzador');
+      var inc = btn('secondary', '+', function(){ if (engine.setB(1)) { show(''); speak('setB'); renderLauncher(); } }); inc.setAttribute('aria-label', 'Subir el número del lanzador'); inc.disabled = dec.disabled;
+      bar.appendChild(dec); bar.appendChild(out); bar.appendChild(inc); bar.appendChild(el('span', 'bg-formula-t', '· x'));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak('start'); renderLauncher(); }));
+      else {
+        var go = btn('bg-go', '¡Lanzar!', function(){
+          if (flying) return;
+          var b = s.b, t0 = 0, reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+          function done(){
+            flying = 0;
+            var res = engine.launch(); emit(res);
+            if (res.type === 'wrong') { show(res.result.titulo + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+            if (res.type === 'out') { show(res.result.titulo + '. ' + res.result.texto + ' Se terminaron las cajas: ' + L.VIVERES_TRUCO + ' Te llegan cajas nuevas.', 'bad'); speak('out'); }
+            if (res.type === 'level' || res.type === 'won') {
+              var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+              show('¡Entrega completa! Con b = ' + res.b + ' la caja cae en x = ' + res.b + ' y su cima queda en x = ' + String(res.b / 2).replace('.', ',') + '.' + lesson, 'ok');
+              speak(res.type === 'won' ? 'win' : 'level');
+              if (res.type === 'won') win();
+            }
+            renderLauncher();
+          }
+          if (reduce) { done(); return; }
+          function step(now){
+            if (!t0) t0 = now;
+            var pgr = Math.min(1, (now - t0) / 900);
+            renderLauncher(b, pgr);
+            if (pgr < 1) flying = requestAnimationFrame(step); else done();
+          }
+          flying = requestAnimationFrame(step);
+        });
+        go.disabled = busy || s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    var render = game.kind === 'base-sequence' ? renderSequence : game.kind === 'base-sort' ? renderSort : game.kind === 'base-greenhouse' ? renderGreenhouse : game.kind === 'base-launcher' ? function(){ renderLauncher(); } : renderEscoba;
+    speak(game.kind === 'base-greenhouse' && game.levels[0].plans ? 'planStart' : 'start');
+    render();
+    return {engine: engine, destroy: function(){ clearTimeout(timer); if (flying) cancelAnimationFrame(flying); flying = 0; container.replaceChildren(); }};
+  }
+
+  root.CRIOS_BASE_GAMES = Object.freeze({mount: mount, createEngine: createEngine, total: total, KINDS: Object.freeze(['base-sequence', 'base-sort', 'base-escoba', 'base-greenhouse', 'base-launcher'])});
+})(typeof window !== 'undefined' ? window : this);
+
+;
 /* ---- js/runtime/missions/mission-materializer.js ---- */
 /* CRIOS Runtime Missions - mission materializer */
 (function(){
@@ -4578,6 +5565,7 @@ applyUrlFlags();
   defaultRegistry.register(internal.createDeclarativeAreaHandler());
   if(typeof internal.createDeclarativeChoiceHandler==='function')defaultRegistry.register(internal.createDeclarativeChoiceHandler());
   if(typeof internal.createPenguinColoniesHandler==='function')defaultRegistry.register(internal.createPenguinColoniesHandler());
+  if(typeof internal.createBaseGameHandlers==='function')internal.createBaseGameHandlers().forEach(function(h){defaultRegistry.register(h);});
   defaultRegistry.seal();
   function createMissionMaterializer(options){var opts=options&&typeof options==='object'?options:{};return internal.createMissionMaterializer({registry:opts.registry||defaultRegistry});}
   var api={version:'1.0.0',constants:internal.constants,createPublishedMissionSpec:internal.createPublishedMissionSpec,validatePublishedMissionSpec:internal.validatePublishedMissionSpec,isPublishedMissionSpec:internal.isPublishedMissionSpec,createRuntimeMissionHandlerRegistry:internal.createRuntimeMissionHandlerRegistry,createMissionMaterializer:createMissionMaterializer,evaluateExpression:internal.evaluateExpression,isMaterializedRuntimeMission:internal.isMaterializedRuntimeMission,has:function(id,version){return defaultRegistry.has(id,version);},get:function(id,version){return defaultRegistry.get(id,version);},list:function(){return defaultRegistry.list();}};

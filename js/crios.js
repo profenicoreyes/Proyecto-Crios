@@ -2035,13 +2035,15 @@ function renderMission(id){
   }
 }
 const minijuegosMontados={};
-function esMinijuego(definition){return Boolean(definition&&definition.tipoActividad==='minijuego-clasificar');}
+const TIPOS_MINIJUEGO=Object.freeze({'minijuego-clasificar':'Al ubicar a todos los pingüinos, el módulo queda recuperado.','minijuego-ordenar':'Cuando el programa corra entero, el módulo queda recuperado.','minijuego-repartir':'Cuando todo quede en su módulo, el módulo queda recuperado.','minijuego-escoba':'Cuando hagas escoba en todas las manos, el módulo queda recuperado.','minijuego-invernadero':'Cuando el invernadero funcione en todos los niveles, el módulo queda recuperado.','minijuego-viveres':'Cuando lleguen los víveres en todos los niveles, el módulo queda recuperado.'});
+function esMinijuego(definition){return Boolean(definition&&Object.prototype.hasOwnProperty.call(TIPOS_MINIJUEGO,definition.tipoActividad));}
 function montarMinijuego(id,content){
   const host=document.getElementById('blueprint-'+id);
   if(host) host.classList.add('minigame-host');
   const gameHost=host&&(host.querySelector('#game-'+CSS.escape(id))||(()=>{const d=document.createElement('div');d.id='game-'+id;d.className='minigame-stage';host.replaceChildren(d);return d;})());
-  const api=window.CRIOS_PENGUIN_COLONIES;
-  if(!gameHost||!api||!content.game||content.game.kind!=='penguin-colonies') return;
+  const kind=content.game&&content.game.kind;
+  const api=kind==='penguin-colonies'?window.CRIOS_PENGUIN_COLONIES:(window.CRIOS_BASE_GAMES&&window.CRIOS_BASE_GAMES.KINDS.indexOf(kind)!==-1?window.CRIOS_BASE_GAMES:null);
+  if(!gameHost||!api) return;
   if(minijuegosMontados[id]) minijuegosMontados[id].destroy();
   minijuegosMontados[id]=api.mount(gameHost,content.game,{onWin:(cantidad)=>{document.getElementById('answer-'+id).value=String(cantidad);validateMissionResult(id);}});
 }
@@ -2051,9 +2053,9 @@ function missionScreenTemplate(id,definition){
     <div class="mission-wrap">
       <div class="mission-head"><div><div class="brand">MISIÓN ${definition.numero}</div><h2>${definition.titulo}</h2><div class="mission-code" id="variant-${id}">VARIANTE —</div></div><button class="btn secondary" onclick="go('map')">Cerrar módulo</button></div>
       <div class="mission-grid"><div class="blueprint panel" id="blueprint-${id}"></div><div class="mission-info panel">
-        <div class="brief"><strong>A.R.I.A.:</strong> ${definition.mensajeAria}</div>
-        <div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div>
-        ${esMinijuego(definition)?`<div class="procedure-box game-box"><label>MINIJUEGO</label><p class="small">Jugá en el panel de la izquierda. Al ubicar a todos los pingüinos, el módulo queda recuperado.</p><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:esOpcionMultiple(definition)?`<div class="procedure-box choice-box"><label>ELEGÍ LA RESPUESTA</label><p class="small">Tocá la opción que creés correcta.</p><div id="choices-${id}" class="choice-list" role="group" aria-label="Opciones"></div><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:`<div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
+        ${esMinijuego(definition)?`<div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div><div class="brief"><strong>A.R.I.A.:</strong> ${definition.mensajeAria}</div>`:`<div class="brief"><strong>A.R.I.A.:</strong> ${definition.mensajeAria}</div>
+        <div id="context-${id}"><p id="missionText-${id}"></p><p><strong id="question-${id}"></strong></p></div>`}
+        ${esMinijuego(definition)?`<div class="procedure-box game-box"><label>MINIJUEGO</label><p class="small">Jugá en el panel de la izquierda. ${TIPOS_MINIJUEGO[definition.tipoActividad]}</p><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:esOpcionMultiple(definition)?`<div class="procedure-box choice-box"><label>ELEGÍ LA RESPUESTA</label><p class="small">Tocá la opción que creés correcta.</p><div id="choices-${id}" class="choice-list" role="group" aria-label="Opciones"></div><input id="answer-${id}" type="hidden"><div id="feedback-${id}" class="feedback"></div></div>`:`<div class="procedure-box"><label for="procedure-${id}">REGISTRO DE PROCEDIMIENTO</label><p class="small">Escribí una única expresión con las operaciones que representan tu razonamiento.</p>
           <div class="procedure-row"><input id="procedure-${id}" autocomplete="off" spellcheck="false" placeholder="${definition.ejemploProcedimiento}"><button class="btn" onclick="validateProcedure('${id}')">Verificar procedimiento</button></div>
           <div id="procedureFeedback-${id}" class="feedback"></div><div id="resultStep-${id}" class="result-step locked"><label for="answer-${id}">RESULTADO FINAL</label><div class="answer"><input id="answer-${id}" inputmode="decimal" placeholder="Resultado en ${unidadVisible(definition.unidad)}"><button class="btn" onclick="validateMissionResult('${id}')">Ejecutar reparación</button></div><div id="feedback-${id}" class="feedback"></div></div>
         </div>`}<details id="hint-${id}" onclick="registerHint('${id}')"><summary>Solicitar asistencia de A.R.I.A.</summary><div id="hintText-${id}"></div></details>

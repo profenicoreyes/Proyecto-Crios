@@ -6,7 +6,7 @@
   // a catalog with both: the original missions first, then the new ones.
 
   var runtime = window.CRIOS_RUNTIME_MISSION_HANDLERS;
-  var sources = [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS, window.CRIOS_SUBJECT_GAME_MISSIONS].filter(Boolean);
+  var sources = [window.CRIOS_BASE_MODULE_MISSIONS, window.CRIOS_SUBJECT_MISSIONS, window.CRIOS_SUBJECT_CHOICE_MISSIONS, window.CRIOS_SUBJECT_GAME_MISSIONS, window.CRIOS_BANCO_MISIONES].filter(Boolean);
   if (!runtime || typeof runtime.createPublishedMissionSpec !== 'function' || !sources.length) return;
   var source = {
     list: function(){ return sources.reduce(function(all, s){ return all.concat(s.list()); }, []); },
