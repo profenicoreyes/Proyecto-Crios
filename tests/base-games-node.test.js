@@ -13,10 +13,10 @@ load('js/datos/taxonomia.js','\n;window.TAXONOMIA_CRIOS=TAXONOMIA_CRIOS;');
 const L=window.CRIOS_BASE_GAMES_LOGIC,V=window.CRIOS_BASE_GAMES,B=window.CRIOS_BANCO_MISIONES;
 const specs=window.CRIOS_STUDIO_BASE_MODULE_SPEC_CATALOG,runtime=window.CRIOS_RUNTIME_MISSION_HANDLERS,mat=runtime.createMissionMaterializer();
 function rng(seed){let s=seed;return()=>{s=(s*1103515245+12345)%2147483648;return s/2147483648};}
-['crios.game.sequence','crios.game.sort','crios.game.escoba'].forEach(h=>ok(runtime.has(h,'1.0.0'),h+' registered'));
+['crios.game.sequence','crios.game.sort','crios.game.escoba','crios.game.greenhouse','crios.game.launcher'].forEach(h=>ok(runtime.has(h,'1.0.0'),h+' registered'));
 
 // ---------- Misiones del banco ----------
-const FMT={'crios.game.sequence':'ordenar','crios.game.sort':'repartir','crios.game.escoba':'escoba'};
+const FMT={'crios.game.sequence':'ordenar','crios.game.sort':'repartir','crios.game.escoba':'escoba','crios.game.greenhouse':'invernadero','crios.game.launcher':'viveres'};
 const games=B.list().filter(m=>FMT[m.handlerId]);
 ok(games.filter(m=>m.handlerId==='crios.game.sequence').length>=3,'3+ Ordená missions');
 ok(games.filter(m=>m.handlerId==='crios.game.sort').length>=3,'3+ Repartí missions');
@@ -34,10 +34,12 @@ games.forEach(item=>{
     if(gen.expected!==L.esperado(f,g))parity=false;
     if(cont.game.kind!==L.KIND[f])parity=false;
     const l=reg.generar(rng(seed),1);if(JSON.stringify(reg.contenido(l))!==JSON.stringify(cont))parity=false;
-    if(f!=='escoba'){const o=cont.game.order;if(o.every((v,i)=>v===i))shuffled=false;firsts.add(o[0]);}
+    if(f==='invernadero'||f==='viveres'){firsts.add(seed%2);}
+    else if(f!=='escoba'){const o=cont.game.order;if(o.every((v,i)=>v===i))shuffled=false;firsts.add(o[0]);}
     else{cont.game.rounds.forEach((r,i)=>{if(!L.hayEscoba(cont.game,r))parity=false;});firsts.add(cont.game.rounds[0].table[0].text);}
   }
   ok(parity,id+' Studio bank and game give the same content and every round can be won');
+  if(f==='invernadero'||f==='viveres')return;
   ok(shuffled,id+' never shows the steps or items already in order');
   ok(firsts.size>=2,id+' the order varies between students');
 });
@@ -104,6 +106,31 @@ e=V.createEngine(es);
 eq(e.play().type,'incomplete','must choose a card');
 e.toggle(0);eq(e.play().type,'wrong','not enough');e.toggle(1);eq(e.play().type,'right','first round');
 eq(e.state.round,1,'next round');e.toggle(1);e.toggle(2);eq(e.play().type,'won','last round wins');
+
+// ---------- El invernadero ----------
+const inv=B.get('bk-invernadero-sosa').payload.game;
+const lv=inv.levels;
+ok(!L.evaluarInvernadero(lv[0],lv[0].plans[0]).ok,'plan A does not fit the pipe');ok(L.evaluarInvernadero(lv[0],lv[0].plans[1]).ok,'plan B fits');
+let ev=L.evaluarInvernadero(lv[1],{r0:0,c0:0,r1:1,c1:8});ok(!ev.ok&&/No alcanzó/.test(ev.titulo)&&/2 \+ 9|9 \+ 2/.test(ev.cuenta),'2x9 has the right area but not enough pipe');
+ev=L.evaluarInvernadero(lv[1],{r0:0,c0:0,r1:2,c1:4});ok(!ev.ok&&/faltan 3 m²/.test(ev.texto),'3x5 is short by 3 m²');
+ok(L.evaluarInvernadero(lv[3],{r0:0,c0:0,r1:3,c1:5}).aviso,'covering a rock is warned');
+ok(L.evaluarInvernadero(lv[3],{r0:0,c0:0,r1:2,c1:7}).ok,'3x8 above the rocks works');
+eq(L.areaMaxima(lv[4]),16,'largest with 16 m of pipe is 16 m²');ok(!L.evaluarInvernadero(lv[4],{r0:0,c0:0,r1:2,c1:4}).ok,'3x5 is not the largest');ok(L.evaluarInvernadero(lv[4],{r0:0,c0:0,r1:3,c1:3}).ok,'4x4 is the largest');
+ok(L.validar('invernadero',{levels:[{name:'x',goal:'y',area:30,stock:10,rocks:[]}]}).some(t=>/no hay ninguna forma/.test(t)),'impossible level reported');
+ok(L.validar('invernadero',{levels:[{...lv[0],plans:[lv[0].plans[1],lv[0].plans[1]]}]}).some(t=>/exactamente uno/.test(t)),'two good plans reported');
+ok(L.validar('invernadero',{levels:[{name:'x',goal:'y',area:4,stock:8,rocks:[[9,0]]}]}).some(t=>/fuera del terreno/.test(t)),'rock outside the grid');
+let ge=V.createEngine(L.contenidoJuego('invernadero',inv,{instructions:'i',statement:'s'},{}));
+eq(ge.tap(0,0).type,'note','cannot draw on the plans level');ge.choosePlan(0);eq(ge.build().type,'wrong','plan A fails');ge.choosePlan(1);eq(ge.build().type,'level','plan B passes the level');ok(ge.next(),'next level');
+ge.tap(6,11);eq(ge.tap(6,11).type,'note','rock cell');ge.tap(0,0);ge.tap(2,5);eq(ge.build().type,'level','3x6 passes level 2');eq(V.total(L.contenidoJuego('invernadero',inv,{instructions:'i',statement:'s'},{})),5,'total is the number of levels');
+// ---------- Víveres ----------
+const viv=B.get('bk-viveres-cumbre').payload.game;
+ok(L.evaluarViveres(viv.levels[0],8).ok,'b = 8 reaches the hut at 8');ok(/Se quedó corta/.test(L.evaluarViveres(viv.levels[0],6).titulo),'short shot');
+ok(L.evaluarViveres(viv.levels[2],10).ok,'drone at 5 needs b = 10');ok(/x = 4,5/.test(L.evaluarViveres(viv.levels[2],9).texto),'half values use a decimal comma');
+ok(L.evaluarViveres(viv.levels[3],12).ok,'both at 6 needs 12');
+ok(L.validar('viveres',{levels:[{name:'x',goal:'y',kind:'drone',target:8,crates:3}]}).length>0,'drone too far rejected');
+let le=V.createEngine(L.contenidoJuego('viveres',viv,{instructions:'i',statement:'s'},{}));
+eq(le.launch().type,'wrong','b = 4 misses');le.launch();eq(le.launch().type,'out','third miss runs out of crates');
+le.setB(4);eq([le.state.b,le.state.used],[8,0],'new crates after running out');eq(le.launch().type,'level','b = 8 passes');ok(le.next(),'next level');
 // Contenido escapado y sin datos de más
 const content=L.contenidoJuego('ordenar',seq,{instructions:'i',statement:'s'},{order:[1,2,0]});
 eq(Object.keys(content).sort(),['instructions','kind','order','statement','steps'],'sequence content keys');

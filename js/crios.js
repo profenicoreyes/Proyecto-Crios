@@ -2035,7 +2035,7 @@ function renderMission(id){
   }
 }
 const minijuegosMontados={};
-const TIPOS_MINIJUEGO=Object.freeze({'minijuego-clasificar':'Al ubicar a todos los pingüinos, el módulo queda recuperado.','minijuego-ordenar':'Cuando el programa corra entero, el módulo queda recuperado.','minijuego-repartir':'Cuando todo quede en su módulo, el módulo queda recuperado.','minijuego-escoba':'Cuando hagas escoba en todas las manos, el módulo queda recuperado.'});
+const TIPOS_MINIJUEGO=Object.freeze({'minijuego-clasificar':'Al ubicar a todos los pingüinos, el módulo queda recuperado.','minijuego-ordenar':'Cuando el programa corra entero, el módulo queda recuperado.','minijuego-repartir':'Cuando todo quede en su módulo, el módulo queda recuperado.','minijuego-escoba':'Cuando hagas escoba en todas las manos, el módulo queda recuperado.','minijuego-invernadero':'Cuando el invernadero funcione en todos los niveles, el módulo queda recuperado.','minijuego-viveres':'Cuando lleguen los víveres en todos los niveles, el módulo queda recuperado.'});
 function esMinijuego(definition){return Boolean(definition&&Object.prototype.hasOwnProperty.call(TIPOS_MINIJUEGO,definition.tipoActividad));}
 function montarMinijuego(id,content){
   const host=document.getElementById('blueprint-'+id);

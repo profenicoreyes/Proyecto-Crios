@@ -545,6 +545,16 @@
         bins.appendChild(item);
       });
       screen.appendChild(bins);
+    } else if (content.game && (content.game.kind === 'base-greenhouse' || content.game.kind === 'base-launcher')) {
+      screen.appendChild(make('p', 'studio-preview__note', 'Niveles del juego (' + content.game.levels.length + '):'));
+      var levels = make('ol', 'studio-preview__options');
+      content.game.levels.forEach(function(n){
+        var detail = content.game.kind === 'base-greenhouse'
+          ? (n.plans ? 'elegir entre 2 planos de ' + n.area + ' m²' : (n.area === null ? 'el más grande posible' : n.area + ' m²')) + ' · caño ' + n.stock + ' m' + (n.rocks.length ? ' · ' + n.rocks.length + ' piedras' : '')
+          : ({hut: 'refugio en x = ' + n.target + ' (b = ' + n.target + ')', drone: 'dron en x = ' + n.target + ' (b = ' + 2 * n.target + ')', both: 'dron en x = ' + n.target + ' y refugio en x = ' + 2 * n.target + ' (b = ' + 2 * n.target + ')'})[n.kind] + ' · ' + n.crates + ' cajas';
+        levels.appendChild(make('li', '', n.name + ': ' + detail));
+      });
+      screen.appendChild(levels);
     } else if (content.game && content.game.kind === 'base-escoba') {
       screen.appendChild(make('p', 'studio-preview__note', 'Objetivo: ' + content.game.goalText + '. Manos del juego (' + content.game.rounds.length + '):'));
       var rounds = make('ol', 'studio-preview__options');

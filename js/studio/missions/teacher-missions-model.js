@@ -20,7 +20,11 @@
     repartir: Object.freeze({handlerId: 'crios.game.sort', nombre: 'Repartí en la base', icono: '📦', minutos: 6, unidad: 'cosas', mapa: 'm-lab',
       queEs: 'El alumno reparte cosas en 2 o 3 módulos con su regla. Sirve para clasificar.'}),
     escoba: Object.freeze({handlerId: 'crios.game.escoba', nombre: 'La escoba', icono: '🧹', minutos: 7, unidad: 'rondas', mapa: 'm-kitchen',
-      queEs: 'El alumno junta cartas que lleguen justo a un objetivo: números o fracciones, iones con carga 0, fuerzas en equilibrio o energía.'})
+      queEs: 'El alumno junta cartas que lleguen justo a un objetivo: números o fracciones, iones con carga 0, fuerzas en equilibrio o energía.'}),
+    invernadero: Object.freeze({handlerId: 'crios.game.greenhouse', nombre: 'El invernadero', icono: '🌱', minutos: 10, unidad: 'niveles', mapa: 'm-green',
+      queEs: 'El alumno marca rectángulos en una cuadrícula: superficie pedida y caño que alcance para el borde. Solo para áreas y perímetros.'}),
+    viveres: Object.freeze({handlerId: 'crios.game.launcher', nombre: 'Víveres a la cumbre', icono: '📦', minutos: 10, unidad: 'niveles', mapa: 'm-hangar',
+      queEs: 'El alumno elige b en h(x) = −x² + b·x para llegar al refugio o al dron. Solo para raíces y vértice de la parábola (o tiro).'})
   });
   var MODOS_ESCOBA = Object.freeze({
     numero: Object.freeze({nombre: 'Números o fracciones', objetivo: 'suma exacta'}),
@@ -31,12 +35,16 @@
   var ARIA = {
     ordenar: 'Se mezclaron los pasos y la máquina no arranca. Ordenalos y ejecutá.',
     repartir: 'Llegó un pedido y quedó todo mezclado en la mesa. Repartilo en los módulos.',
-    escoba: 'Te desafío a la escoba: juntá cartas que lleguen justo al objetivo.'
+    escoba: 'Te desafío a la escoba: juntá cartas que lleguen justo al objetivo.',
+    invernadero: 'La Dra. Sosa quiere un invernadero, pero el caño de calefacción no da para cualquier forma.',
+    viveres: 'El refugio se quedó sin víveres. Vos elegís el número del lanzador.'
   };
   var INSTRUCCIONES = {
     ordenar: 'Tocá los pasos en el orden en que hay que hacerlos y apretá Ejecutar. Si uno está fuera de lugar, la máquina se traba ahí y te explica por qué.',
     repartir: 'Elegí cada cosa de la mesa y tocá el módulo donde va. Cuando esté todo repartido, cerrá las escotillas.',
-    escoba: 'Elegí cartas de la mesa para juntarlas con la tuya. Cuando creas que llegan justo al objetivo, cantá ¡Escoba!'
+    escoba: 'Elegí cartas de la mesa para juntarlas con la tuya. Cuando creas que llegan justo al objetivo, cantá ¡Escoba!',
+    invernadero: 'Tocá una casilla del terreno para la primera esquina y otra para la esquina opuesta. Cuando creas que da la superficie y alcanza el caño, tocá ¡Construir!',
+    viveres: 'Cambiá el número del lanzador con − y + y tocá ¡Lanzar! Si fallás, la línea punteada te muestra tu tiro anterior.'
   };
 
   function L(){ return window.CRIOS_BASE_GAMES_LOGIC; }
@@ -74,10 +82,16 @@
   // ---------- Modelos del formulario ----------
   function juegoVacio(formato, modo){
     if (formato === 'ordenar') return {steps: [0, 1, 2].map(function(){ return {text: '', why: ''}; })};
+    if (formato === 'invernadero') return {levels: [nivelVacio('invernadero')]};
+    if (formato === 'viveres') return {levels: [nivelVacio('viveres')]};
     if (formato === 'repartir') return {bins: [{key: 'm1', label: '', rule: ''}, {key: 'm2', label: '', rule: ''}], items: [0, 1, 2, 3].map(function(i){ return {text: '', bin: i % 2 ? 'm2' : 'm1', why: ''}; })};
     var m = modo || 'numero';
     return {mode: m, target: m === 'numero' ? '1' : '0', goalText: m === 'numero' ? '1' : MODOS_ESCOBA[m].objetivo,
       rounds: [{hand: cartaVacia(m, true), table: [0, 1, 2, 3].map(function(){ return cartaVacia(m, false); })}]};
+  }
+  function nivelVacio(formato){
+    if (formato === 'invernadero') return {name: '', goal: '', area: 12, stock: 14, rocks: []};
+    return {name: '', goal: '', kind: 'hut', target: 8, crates: 3};
   }
   function vacia(formato){
     if (!FORMATOS[formato]) throw new Error('Formato desconocido: ' + formato);
@@ -141,6 +155,17 @@
       return {bins: (j.bins || []).map(function(b){ return {key: b.key, label: txt(b.label), rule: txt(b.rule)}; }),
         items: (j.items || []).map(function(it){ return {text: txt(it.text), bin: it.bin, why: txt(it.why)}; })};
     }
+    if (formato === 'invernadero') return {levels: (j.levels || []).map(function(n){
+      var o = {name: txt(n.name), goal: txt(n.goal), area: n.area === null || n.area === '' ? null : Number(n.area), stock: Number(n.stock), rocks: (n.rocks || []).map(function(r){ return [Number(r[0]), Number(r[1])]; })};
+      if (n.plans) o.plans = n.plans.map(function(p){ return {id: txt(p.id), who: txt(p.who), r0: Number(p.r0), c0: Number(p.c0), r1: Number(p.r1), c1: Number(p.c1)}; });
+      if (txt(n.lesson)) o.lesson = txt(n.lesson);
+      return o;
+    })};
+    if (formato === 'viveres') return {levels: (j.levels || []).map(function(n){
+      var o = {name: txt(n.name), goal: txt(n.goal), kind: n.kind, target: Number(n.target), crates: Number(n.crates)};
+      if (txt(n.lesson)) o.lesson = txt(n.lesson);
+      return o;
+    })};
     var modo = j.mode;
     return {mode: modo, target: modo === 'numero' ? txt(String(j.target || '')) : '0',
       goalText: txt(j.goalText) || (modo === 'numero' ? txt(String(j.target || '')) : (MODOS_ESCOBA[modo] || {}).objetivo || ''),
@@ -226,7 +251,7 @@
 
   window.CRIOS_TEACHER_MISSIONS = Object.freeze({
     FORMATOS: FORMATOS, MODOS_ESCOBA: MODOS_ESCOBA,
-    vacia: vacia, juegoVacio: juegoVacio, cartaVacia: cartaVacia, desdeBanco: desdeBanco, desdeBorrador: desdeBorrador, esDelDocente: esDelDocente,
+    vacia: vacia, juegoVacio: juegoVacio, nivelVacio: nivelVacio, cartaVacia: cartaVacia, desdeBanco: desdeBanco, desdeBorrador: desdeBorrador, esDelDocente: esDelDocente,
     referencias: referencias, contenidos: contenidos, validar: validar, armarMision: armarMision, contenidoDePrueba: contenidoDePrueba,
     textoIon: textoIon, textoVector: textoVector, formatoDeHandler: formatoDeHandler
   });

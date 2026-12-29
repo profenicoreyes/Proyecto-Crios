@@ -4,6 +4,8 @@
  *   crios.game.sequence → Ordená y ejecutá   (minijuego-ordenar,  unidad: pasos)
  *   crios.game.sort     → Repartí en la base (minijuego-repartir, unidad: cosas)
  *   crios.game.escoba   → La escoba          (minijuego-escoba,   unidad: rondas)
+ *   crios.game.greenhouse → El invernadero    (minijuego-invernadero, unidad: niveles)
+ *   crios.game.launcher → Víveres a la cumbre (minijuego-viveres,  unidad: niveles)
  *
  * Las reglas de cada juego (qué datos son válidos, cómo se evalúa una jugada)
  * están en js/runtime/minigames/base-games-logic.js, que tiene que cargarse
@@ -22,7 +24,9 @@
   var DEFS = {
     ordenar: {handlerId: 'crios.game.sequence', unidad: 'pasos'},
     repartir: {handlerId: 'crios.game.sort', unidad: 'cosas'},
-    escoba: {handlerId: 'crios.game.escoba', unidad: 'rondas'}
+    escoba: {handlerId: 'crios.game.escoba', unidad: 'rondas'},
+    invernadero: {handlerId: 'crios.game.greenhouse', unidad: 'niveles'},
+    viveres: {handlerId: 'crios.game.launcher', unidad: 'niveles'}
   };
 
   function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
@@ -81,5 +85,5 @@
     return internal.deepFreeze({handlerId: def.handlerId, handlerVersion: VERSION, validateSpec: validateSpec, materialize: materialize});
   }
 
-  internal.createBaseGameHandlers = function(){ return ['ordenar', 'repartir', 'escoba'].map(createHandler); };
+  internal.createBaseGameHandlers = function(){ return ['ordenar', 'repartir', 'escoba', 'invernadero', 'viveres'].map(createHandler); };
 })();

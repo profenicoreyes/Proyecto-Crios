@@ -114,7 +114,7 @@
 
   // Ordená y ejecutá, Repartí en la base y La escoba: las reglas están en
   // js/runtime/minigames/base-games-logic.js, igual que en el juego.
-  const JUEGOS_BASE = {'crios.game.sequence': ['ordenar', 'pasos'], 'crios.game.sort': ['repartir', 'cosas'], 'crios.game.escoba': ['escoba', 'rondas']};
+  const JUEGOS_BASE = {'crios.game.sequence': ['ordenar', 'pasos'], 'crios.game.sort': ['repartir', 'cosas'], 'crios.game.escoba': ['escoba', 'rondas'], 'crios.game.greenhouse': ['invernadero', 'niveles'], 'crios.game.launcher': ['viveres', 'niveles']};
   function escaparTodo(texto){ return escapar(texto).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
   function registrarJuegoBase(item){
     const L = window.CRIOS_BASE_GAMES_LOGIC;

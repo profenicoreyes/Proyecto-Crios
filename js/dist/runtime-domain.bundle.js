@@ -4558,6 +4558,12 @@ applyUrlFlags();
  *              decimales con coma), ion (cargas que suman 0 y forman un
  *              compuesto binario), vector (componentes que suman (0; 0)) y
  *              energia (velocidad abajo + calor por roce = energía arriba).
+ *   invernadero → "El invernadero": en una cuadrícula de 1 m se marca un
+ *              rectángulo que tenga la superficie pedida y cuyo borde alcance
+ *              con el caño disponible (o el más grande posible con ese caño).
+ *   viveres  → "Víveres a la cumbre": h(x) = −x² + b·x; el alumno elige b para
+ *              que la caja caiga en el refugio (x = b), pase por el dron en la
+ *              cima (x = b/2) o las dos cosas.
  *
  * validar(formato, juego) devuelve la lista de problemas (vacía si está bien):
  * la usan el handler y el formulario del docente, así que los mensajes están en
@@ -4566,8 +4572,8 @@ applyUrlFlags();
 (function(root){
   'use strict';
 
-  var FORMATOS = Object.freeze({ordenar: 'minijuego-ordenar', repartir: 'minijuego-repartir', escoba: 'minijuego-escoba'});
-  var KIND = Object.freeze({ordenar: 'base-sequence', repartir: 'base-sort', escoba: 'base-escoba'});
+  var FORMATOS = Object.freeze({ordenar: 'minijuego-ordenar', repartir: 'minijuego-repartir', escoba: 'minijuego-escoba', invernadero: 'minijuego-invernadero', viveres: 'minijuego-viveres'});
+  var KIND = Object.freeze({ordenar: 'base-sequence', repartir: 'base-sort', escoba: 'base-escoba', invernadero: 'base-greenhouse', viveres: 'base-launcher'});
   var MODOS = Object.freeze(['numero', 'ion', 'vector', 'energia']);
   var LIMITES = Object.freeze({texto: 80, porque: 240, pasosMin: 3, pasosMax: 8, modulosMin: 2, modulosMax: 3, cosasMin: 4, cosasMax: 12,
     rondasMin: 1, rondasMax: 5, mesaMin: 3, mesaMax: 8});
@@ -4682,11 +4688,113 @@ applyUrlFlags();
     });
   }
 
+
+  // ---------- El invernadero ----------
+  var GRILLA = Object.freeze({ancho: 14, alto: 8});
+  function hayPiedra(nivel, r){
+    return (nivel.rocks || []).some(function(p){ return p[0] >= r.r0 && p[0] <= r.r1 && p[1] >= r.c0 && p[1] <= r.c1; });
+  }
+  function rectangulos(nivel){
+    var out = [];
+    for (var h = 1; h <= GRILLA.alto; h += 1) for (var w = 1; w <= GRILLA.ancho; w += 1)
+      for (var r0 = 0; r0 + h <= GRILLA.alto; r0 += 1) for (var c0 = 0; c0 + w <= GRILLA.ancho; c0 += 1) {
+        var r = {r0: r0, c0: c0, r1: r0 + h - 1, c1: c0 + w - 1};
+        if (!hayPiedra(nivel, r)) { out.push({w: w, h: h}); break; }
+      }
+    return out;
+  }
+  // Superficie más grande que se puede encerrar con el caño (sin piedras en el medio).
+  function areaMaxima(nivel){
+    return rectangulos(nivel).filter(function(x){ return 2 * (x.w + x.h) <= nivel.stock; }).reduce(function(m, x){ return Math.max(m, x.w * x.h); }, 0);
+  }
+  function evaluarInvernadero(nivel, rect){
+    if (!rect) return {ok: false, aviso: 'Primero marcá el invernadero en el terreno.'};
+    if (hayPiedra(nivel, rect)) return {ok: false, aviso: 'Ese invernadero tapa una piedra. Movelo o cambiá la forma.'};
+    var w = rect.c1 - rect.c0 + 1, h = rect.r1 - rect.r0 + 1, area = w * h, per = 2 * (w + h);
+    var base = {w: w, h: h, area: area, per: per};
+    if (per > nivel.stock) return Object.assign(base, {ok: false, titulo: '¡No alcanzó el caño!',
+      cuenta: 'La vuelta: ' + w + ' + ' + h + ' + ' + w + ' + ' + h + ' = ' + per + ' m · hay ' + nivel.stock + ' m',
+      texto: nivel.plans ? 'La superficie estaba bien, pero ese borde es muy largo. Probá con el otro plano.' : nivel.area !== null && area === nivel.area ? 'La superficie estaba bien (' + area + ' m²). Buscá otra forma con la misma superficie que tenga menos borde.' : 'Probá una forma con menos borde.'});
+    if (nivel.area === null) {
+      var max = areaMaxima(nivel);
+      if (area < max) return Object.assign(base, {ok: false, titulo: 'Entra, pero se puede más grande', cuenta: w + ' × ' + h + ' = ' + area + ' m² · caño: ' + per + ' m de ' + nivel.stock,
+        texto: 'Con los mismos ' + nivel.stock + ' m de caño se puede encerrar más superficie. ¿Qué forma probarías?'});
+    } else if (area !== nivel.area) {
+      return Object.assign(base, {ok: false, titulo: 'No es la superficie que pidió', cuenta: w + ' × ' + h + ' = ' + area + ' m² · se necesitan ' + nivel.area + ' m²',
+        texto: area < nivel.area ? 'Quedó chico: faltan ' + (nivel.area - area) + ' m².' : 'Quedó grande: sobran ' + (area - nivel.area) + ' m². El calefactor no llega a todo.'});
+    }
+    return Object.assign(base, {ok: true, titulo: '¡Invernadero en marcha!', cuenta: w + ' × ' + h + ' = ' + area + ' m²  ·  caño: ' + per + ' m de ' + nivel.stock});
+  }
+  function validarInvernadero(j, p){
+    if (!claves(j, ['levels'])) { p.push('El juego tiene que traer solo la lista de niveles.'); return; }
+    if (!Array.isArray(j.levels) || j.levels.length < 1 || j.levels.length > 6) { p.push('Tiene que haber entre 1 y 6 niveles.'); return; }
+    j.levels.forEach(function(n, i){
+      var t = 'Nivel ' + (i + 1);
+      if (!claves(n, ['name', 'goal', 'area', 'stock', 'rocks', 'plans', 'lesson'], ['name', 'goal', 'area', 'stock', 'rocks'])) { p.push(t + ': tiene datos de más o de menos.'); return; }
+      if (!texto(n.name, 30)) p.push(t + ': escribí el nombre del nivel (hasta 30 caracteres).');
+      if (!texto(n.goal, 160)) p.push(t + ': escribí qué pide el nivel (hasta 160 caracteres).');
+      if (n.lesson !== undefined && !texto(n.lesson, LIMITES.porque)) p.push(t + ': lo que se aprende al ganar es inválido.');
+      if (!(n.area === null || (Number.isInteger(n.area) && n.area >= 1 && n.area <= GRILLA.ancho * GRILLA.alto))) { p.push(t + ': la superficie pedida va de 1 a ' + GRILLA.ancho * GRILLA.alto + ' m² (o vacía para "el más grande").'); return; }
+      if (!Number.isInteger(n.stock) || n.stock < 4 || n.stock > 2 * (GRILLA.ancho + GRILLA.alto)) { p.push(t + ': los metros de caño van de 4 a ' + 2 * (GRILLA.ancho + GRILLA.alto) + '.'); return; }
+      if (!Array.isArray(n.rocks) || n.rocks.length > 40 || n.rocks.some(function(r){ return !Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < 0 || r[0] >= GRILLA.alto || r[1] < 0 || r[1] >= GRILLA.ancho; })) { p.push(t + ': hay piedras fuera del terreno (o más de 40).'); return; }
+      if (n.plans !== undefined) {
+        if (!Array.isArray(n.plans) || n.plans.length !== 2 || n.area === null) { p.push(t + ': para elegir entre planos hacen falta exactamente 2 planos y una superficie pedida.'); return; }
+        var buenos = 0, ok = true;
+        n.plans.forEach(function(pl, k){
+          if (!claves(pl, ['id', 'who', 'r0', 'c0', 'r1', 'c1']) || !texto(pl.id, 3) || !texto(pl.who, 20) || ![pl.r0, pl.r1].every(function(x){ return Number.isInteger(x) && x >= 0 && x < GRILLA.alto; }) || ![pl.c0, pl.c1].every(function(x){ return Number.isInteger(x) && x >= 0 && x < GRILLA.ancho; }) || pl.r0 > pl.r1 || pl.c0 > pl.c1) { p.push(t + ', plano ' + (k + 1) + ': revisá su nombre, quién lo dibujó y sus esquinas.'); ok = false; return; }
+          var ev = evaluarInvernadero(n, pl);
+          if (ev.ok) buenos += 1;
+          if ((pl.c1 - pl.c0 + 1) * (pl.r1 - pl.r0 + 1) !== n.area) { p.push(t + ', plano ' + (k + 1) + ': tiene que tener la superficie pedida; lo que cambia es el borde.'); ok = false; }
+        });
+        if (ok && buenos !== 1) p.push(t + ': exactamente uno de los dos planos tiene que alcanzar con el caño.');
+        return;
+      }
+      var posibles = rectangulos(n);
+      if (n.area === null) { if (!areaMaxima(n)) p.push(t + ': con ese caño no entra ningún invernadero.'); }
+      else if (!posibles.some(function(x){ return x.w * x.h === n.area && 2 * (x.w + x.h) <= n.stock; })) p.push(t + ': no hay ninguna forma con ' + n.area + ' m² cuyo borde alcance con ' + n.stock + ' m de caño. Subí el caño o cambiá la superficie.');
+    });
+  }
+
+  // ---------- Víveres a la cumbre ----------
+  var LANZADOR = Object.freeze({bMin: 1, bMax: 14, xMax: 12});
+  function aciertaViveres(nivel, b){
+    if (nivel.kind === 'hut') return b === nivel.target;
+    if (nivel.kind === 'drone') return b === 2 * nivel.target;
+    return b === 2 * nivel.target;
+  }
+  function evaluarViveres(nivel, b){
+    if (aciertaViveres(nivel, b)) return {ok: true};
+    if (nivel.kind === 'hut') return {ok: false, titulo: b < nivel.target ? 'Se quedó corta' : 'Se pasó',
+      texto: 'Con ' + b + ' en el lanzador, la caja cayó en x = ' + b + '. El refugio está en x = ' + nivel.target + '. ¿Notás algo entre los dos números?'};
+    var cima = b / 2, cimaTxt = String(cima).replace('.', ',');
+    if (nivel.kind === 'drone') return {ok: false, titulo: cima < nivel.target ? 'Pasó antes del dron' : 'Pasó después del dron',
+      texto: 'Lo más alto del vuelo quedó en x = ' + cimaTxt + ', a ' + String(b * b / 4).replace('.', ',') + ' m. El dron está en x = ' + nivel.target + '. La cima siempre queda a mitad de camino.'};
+    return {ok: false, titulo: 'Casi', texto: 'Cayó en x = ' + b + ' y su cima quedó en x = ' + cimaTxt + '. El refugio está en x = ' + 2 * nivel.target + ' y el dron en x = ' + nivel.target + ': necesitás las dos cosas a la vez.'};
+  }
+  var VIVERES_TRUCO = 'La caja vuelve al suelo cuando −x² + bx = 0, o sea x · (b − x) = 0: cae en x = b. Y lo más alto queda en la mitad, en x = b ÷ 2.';
+  function validarViveres(j, p){
+    if (!claves(j, ['levels'])) { p.push('El juego tiene que traer solo la lista de niveles.'); return; }
+    if (!Array.isArray(j.levels) || j.levels.length < 1 || j.levels.length > 6) { p.push('Tiene que haber entre 1 y 6 niveles.'); return; }
+    j.levels.forEach(function(n, i){
+      var t = 'Nivel ' + (i + 1);
+      if (!claves(n, ['name', 'goal', 'kind', 'target', 'crates', 'lesson'], ['name', 'goal', 'kind', 'target', 'crates'])) { p.push(t + ': tiene datos de más o de menos.'); return; }
+      if (!texto(n.name, 30)) p.push(t + ': escribí el nombre del nivel (hasta 30 caracteres).');
+      if (!texto(n.goal, 160)) p.push(t + ': escribí qué pide el nivel (hasta 160 caracteres).');
+      if (n.lesson !== undefined && !texto(n.lesson, LIMITES.porque)) p.push(t + ': lo que se aprende al ganar es inválido.');
+      if (['hut', 'drone', 'both'].indexOf(n.kind) === -1) { p.push(t + ': elegí el objetivo: refugio, dron o los dos.'); return; }
+      if (n.kind === 'hut' && !(Number.isInteger(n.target) && n.target >= 2 && n.target <= LANZADOR.xMax)) p.push(t + ': el refugio va de x = 2 a x = ' + LANZADOR.xMax + '.');
+      if (n.kind !== 'hut' && !(Number.isInteger(n.target) && n.target >= 1 && n.target <= LANZADOR.xMax / 2)) p.push(t + ': el dron va de x = 1 a x = ' + LANZADOR.xMax / 2 + ' (el refugio queda al doble).');
+      if (!Number.isInteger(n.crates) || n.crates < 1 || n.crates > 5) p.push(t + ': las cajas por intento van de 1 a 5.');
+    });
+  }
+
   function validar(formato, juego){
     var p = [];
     if (formato === 'ordenar') validarOrdenar(juego, p);
     else if (formato === 'repartir') validarRepartir(juego, p);
     else if (formato === 'escoba') validarEscoba(juego, p);
+    else if (formato === 'invernadero') validarInvernadero(juego, p);
+    else if (formato === 'viveres') validarViveres(juego, p);
     else p.push('Formato desconocido.');
     return p;
   }
@@ -4766,11 +4874,13 @@ applyUrlFlags();
   function generar(formato, juego, random){
     if (formato === 'ordenar') return {order: barajar(juego.steps.length, random)};
     if (formato === 'repartir') return {order: barajar(juego.items.length, random)};
+    if (formato === 'invernadero' || formato === 'viveres') return {};
     return {tables: juego.rounds.map(function(r){ return barajar(r.table.length, random); })};
   }
   function esperado(formato, juego){
     if (formato === 'ordenar') return juego.steps.length;
     if (formato === 'repartir') return juego.items.length;
+    if (formato === 'invernadero' || formato === 'viveres') return juego.levels.length;
     return juego.rounds.length;
   }
   function copia(v){ return JSON.parse(JSON.stringify(v)); }
@@ -4779,6 +4889,7 @@ applyUrlFlags();
     var base = {kind: KIND[formato], instructions: presentacion.instructions, statement: presentacion.statement};
     if (formato === 'ordenar') { base.steps = copia(juego.steps); base.order = valores.order.slice(); return base; }
     if (formato === 'repartir') { base.bins = copia(juego.bins); base.items = copia(juego.items); base.order = valores.order.slice(); return base; }
+    if (formato === 'invernadero' || formato === 'viveres') { base.levels = copia(juego.levels); return base; }
     base.mode = juego.mode; base.target = juego.target; base.goalText = juego.goalText;
     base.rounds = juego.rounds.map(function(r, i){
       var orden = valores.tables && valores.tables[i] ? valores.tables[i] : r.table.map(function(_, k){ return k; });
@@ -4791,7 +4902,8 @@ applyUrlFlags();
   root.CRIOS_BASE_GAMES_LOGIC = Object.freeze({
     FORMATOS: FORMATOS, KIND: KIND, MODOS: MODOS, LIMITES: LIMITES,
     validar: validar, generar: generar, esperado: esperado, contenidoJuego: contenidoJuego, formatoDeKind: formatoDeKind,
-    evaluarEscoba: evaluarEscoba, hayEscoba: hayEscoba, primerPasoMal: primerPasoMal, malUbicadas: malUbicadas,
+    evaluarEscoba: evaluarEscoba, hayEscoba: hayEscoba,
+    GRILLA: GRILLA, LANZADOR: LANZADOR, evaluarInvernadero: evaluarInvernadero, areaMaxima: areaMaxima, evaluarViveres: evaluarViveres, aciertaViveres: aciertaViveres, VIVERES_TRUCO: VIVERES_TRUCO, primerPasoMal: primerPasoMal, malUbicadas: malUbicadas,
     leerNumero: leerNumero, verFraccion: verFraccion
   });
 })(typeof window !== 'undefined' ? window : this);
@@ -4804,6 +4916,8 @@ applyUrlFlags();
  *   crios.game.sequence → Ordená y ejecutá   (minijuego-ordenar,  unidad: pasos)
  *   crios.game.sort     → Repartí en la base (minijuego-repartir, unidad: cosas)
  *   crios.game.escoba   → La escoba          (minijuego-escoba,   unidad: rondas)
+ *   crios.game.greenhouse → El invernadero    (minijuego-invernadero, unidad: niveles)
+ *   crios.game.launcher → Víveres a la cumbre (minijuego-viveres,  unidad: niveles)
  *
  * Las reglas de cada juego (qué datos son válidos, cómo se evalúa una jugada)
  * están en js/runtime/minigames/base-games-logic.js, que tiene que cargarse
@@ -4822,7 +4936,9 @@ applyUrlFlags();
   var DEFS = {
     ordenar: {handlerId: 'crios.game.sequence', unidad: 'pasos'},
     repartir: {handlerId: 'crios.game.sort', unidad: 'cosas'},
-    escoba: {handlerId: 'crios.game.escoba', unidad: 'rondas'}
+    escoba: {handlerId: 'crios.game.escoba', unidad: 'rondas'},
+    invernadero: {handlerId: 'crios.game.greenhouse', unidad: 'niveles'},
+    viveres: {handlerId: 'crios.game.launcher', unidad: 'niveles'}
   };
 
   function add(issues, code, path, message) { issues.push(internal.issue(code, path, message)); }
@@ -4881,7 +4997,7 @@ applyUrlFlags();
     return internal.deepFreeze({handlerId: def.handlerId, handlerVersion: VERSION, validateSpec: validateSpec, materialize: materialize});
   }
 
-  internal.createBaseGameHandlers = function(){ return ['ordenar', 'repartir', 'escoba'].map(createHandler); };
+  internal.createBaseGameHandlers = function(){ return ['ordenar', 'repartir', 'escoba', 'invernadero', 'viveres'].map(createHandler); };
 })();
 
 ;
@@ -4889,7 +5005,7 @@ applyUrlFlags();
 /* CRIOS — vista de los juegos de la base: Ordená y ejecutá, Repartí en la base y La escoba
  *
  * mount(host, game, {onWin, onEvent}) dibuja el juego que indique game.kind
- * (base-sequence, base-sort o base-escoba) y devuelve {engine, destroy}.
+ * (base-sequence, base-sort, base-escoba, base-greenhouse o base-launcher) y devuelve {engine, destroy}.
  * Arriba van las instrucciones, después A.R.I.A. (que cambia de frase y se
  * mueve mientras habla) y debajo el tablero. Cada error muestra un cartel que
  * explica qué pasó; al terminar se llama onWin(cantidad) con la cantidad de
@@ -4980,15 +5096,87 @@ applyUrlFlags();
       reset: reset
     };
   }
+
+  function greenhouseEngine(game){
+    var state;
+    function reset(){ state = {level: 0, a: null, b: null, phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    function rect(){
+      var n = nivel();
+      if (state.a && state.b) return {r0: Math.min(state.a[0], state.b[0]), r1: Math.max(state.a[0], state.b[0]), c0: Math.min(state.a[1], state.b[1]), c1: Math.max(state.a[1], state.b[1])};
+      if (n.plans && state.plan !== undefined && state.plan !== null) { var pl = n.plans[state.plan]; return {r0: pl.r0, r1: pl.r1, c0: pl.c0, c1: pl.c1}; }
+      return null;
+    }
+    return {
+      get state(){ return state; }, nivel: nivel, rect: rect,
+      tap: function(r, c){
+        var n = nivel();
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (n.plans) return {type: 'note', text: 'En este nivel no se dibuja: elegí uno de los dos planos.'};
+        if ((n.rocks || []).some(function(p){ return p[0] === r && p[1] === c; })) return {type: 'note', text: 'Ahí hay una piedra.'};
+        state.phase = 'aim';
+        if (!state.a || state.b) { state.a = [r, c]; state.b = null; return {type: 'corner', first: true}; }
+        state.b = [r, c]; return {type: 'corner', first: false};
+      },
+      choosePlan: function(i){ var n = nivel(); if (!n.plans || !n.plans[i] || state.won || state.phase === 'levelWin') return false; state.plan = i; state.phase = 'aim'; return true; },
+      clear: function(){ if (state.phase === 'levelWin' || state.won) return; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; },
+      build: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        var r = rect();
+        if (!r) return {type: 'note', text: nivel().plans ? 'Primero elegí un plano.' : (state.a ? 'Falta la esquina opuesta.' : 'Primero marcá el invernadero en el terreno.')};
+        var ev = L.evaluarInvernadero(nivel(), r);
+        if (ev.aviso) return {type: 'note', text: ev.aviso};
+        state.tries += 1; state.last = ev;
+        if (!ev.ok) { state.phase = 'done'; return {type: 'wrong', result: ev}; }
+        if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', result: ev}; }
+        state.phase = 'levelWin'; return {type: 'level', result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
+  function launcherEngine(game){
+    var state;
+    function reset(){ state = {level: 0, b: 4, used: 0, ghosts: [], phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    return {
+      get state(){ return state; }, nivel: nivel,
+      setB: function(delta){
+        if (state.won || state.phase === 'levelWin') return false;
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        state.b = Math.max(L.LANZADOR.bMin, Math.min(L.LANZADOR.bMax, state.b + delta)); state.phase = 'aim'; return true;
+      },
+      launch: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        var n = nivel(), ev = L.evaluarViveres(n, state.b);
+        state.tries += 1; state.used += 1; state.last = {b: state.b, result: ev};
+        if (ev.ok) {
+          if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', b: state.b}; }
+          state.phase = 'levelWin'; return {type: 'level', b: state.b};
+        }
+        state.ghosts.push(state.b);
+        if (state.used >= n.crates) { state.phase = 'out'; return {type: 'out', b: state.b, result: ev}; }
+        state.phase = 'miss'; return {type: 'wrong', b: state.b, result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.used = 0; state.ghosts = []; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
   function createEngine(game){
     if (game.kind === 'base-sequence') return sequenceEngine(game);
     if (game.kind === 'base-sort') return sortEngine(game);
     if (game.kind === 'base-escoba') return escobaEngine(game);
+    if (game.kind === 'base-greenhouse') return greenhouseEngine(game);
+    if (game.kind === 'base-launcher') return launcherEngine(game);
     throw new Error('Unknown base game: ' + game.kind);
   }
   function total(game){
     if (game.kind === 'base-sequence') return game.steps.length;
     if (game.kind === 'base-sort') return game.items.length;
+    if (game.kind === 'base-greenhouse' || game.kind === 'base-launcher') return game.levels.length;
     return game.rounds.length;
   }
 
@@ -5015,6 +5203,25 @@ applyUrlFlags();
       right: ['¡Escoba! Vamos con la próxima mano.', '¡Justo! Nueva mano.', '¡Bien ahí! Seguimos.'],
       incomplete: ['Elegí al menos una carta de la mesa.'],
       win: ['¡Todas las manos hechas! Módulo recuperado.', '¡Escoba en todas! Excelente.', '¡Listo! Llegaste justo en todas las rondas.']
+    },
+    'base-greenhouse': {
+      start: ['Tocá una casilla del terreno: va a ser una esquina. Después tocá la esquina opuesta.', 'Cada casilla es 1 m por 1 m. Pensá qué largo por qué ancho da la superficie pedida.', 'Dos cuentas: la superficie (largo por ancho) y la vuelta del caño (los cuatro lados).'],
+      corner1: ['Ahora tocá la esquina opuesta, en diagonal.', 'Mové el mouse y mirá la sombra: así queda tu invernadero.', 'Falta la esquina de enfrente.'],
+      corner2: ['Antes de construir: ¿da la superficie? ¿Alcanza el caño para dar la vuelta?', 'Si no te convence, tocá Borrar y probá otra forma.', 'Sumá los cuatro lados, no solo dos.'],
+      planStart: ['Hay dos planos con la misma superficie, pero a uno no le alcanza el caño. Elegí el que se puede construir.', 'Lo que cambia entre los dos planos es el borde. Elegí uno y revisalo.'],
+      plan: ['Sumá la vuelta completa de ese plano: ¿alcanza el caño?', 'Los dos tienen la misma superficie. Lo que cambia es el borde.', 'Contá lado por lado antes de construir.'],
+      note: ['Ojo: leé el cartel.', 'Probá en otro lugar.'],
+      wrong: ['No pasa nada, así se aprende. Leé el cartel y probá otra forma.', 'Casi. El cartel te dice qué cuenta no dio.', 'Probá cambiando el largo y el ancho, sin cambiar la superficie.', 'Los ingenieros también prueban varias veces.'],
+      level: ['¡Invernadero en marcha! Leé el cartel y pasá al siguiente nivel.', '¡Bien ahí! La Dra. Sosa ya está plantando.', '¡Funcionó! Hay algo para pensar en el cartel.'],
+      win: ['¡Todos los invernaderos funcionando! Módulo recuperado.', '¡Excelente! La base tiene verduras para todo el invierno.', '¡Lo lograste en todos los niveles!']
+    },
+    'base-launcher': {
+      start: ['El número amarillo controla el lanzador. Cambialo con − y + y ¡lanzá!', 'La primera caja es para mirar qué pasa. Cada tiro deja una línea punteada.', 'h(x) = −x² + b·x: vos elegís b.'],
+      setB: ['Cuando quieras, ¡lanzá!', 'Un número más grande manda la caja más lejos y más alto.', 'Compará con tu tiro anterior: ¿te faltó o te pasaste?'],
+      wrong: ['Mirá el cartel: ahí te cuento qué pasó.', 'Casi. Ajustá el número.', 'Cada tiro errado es un dato: ¿qué relación ves entre el número y dónde cae?', 'Mirá dónde cayó y con qué número la tiraste.'],
+      out: ['Se terminaron las cajas, pero te explico el truco. Te llegan cajas nuevas.', 'Leé el truco del cartel y probá de nuevo.'],
+      level: ['¡Entrega completa! Leé el cartel y pasá al siguiente nivel.', '¡Justo! Ahí está el truco: leé el cartel.', '¡Bien ahí! El refugio tiene víveres.'],
+      win: ['¡Todas las entregas hechas! Módulo recuperado.', '¡Excelente! Llegaron todos los víveres.', '¡Lo lograste en todos los niveles!']
     }
   };
 
@@ -5176,13 +5383,151 @@ applyUrlFlags();
       }));
     }
 
-    var render = game.kind === 'base-sequence' ? renderSequence : game.kind === 'base-sort' ? renderSort : renderEscoba;
-    speak('start');
+
+    // ----- El invernadero -----
+    var hov = null;
+    function renderGreenhouse(){
+      var s = engine.state, n = engine.nivel(), G = L.GRILLA, r = engine.rect();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Caño: ' + n.stock + ' m' + (n.area !== null ? ' · Pide: ' + n.area + ' m²' : '')));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var preview = r;
+      if (!preview && s.a && hov && !n.plans) preview = {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])};
+      var grid = el('div', 'bg-grid'); grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', 'Terreno de ' + G.ancho + ' por ' + G.alto + ' metros. Cada casilla es 1 m por 1 m');
+      var ok = s.phase === 'levelWin' || s.phase === 'won';
+      for (var y = 0; y < G.alto; y += 1) for (var x = 0; x < G.ancho; x += 1) (function(row, col){
+        var rock = (n.rocks || []).some(function(p){ return p[0] === row && p[1] === col; });
+        var inR = preview && row >= preview.r0 && row <= preview.r1 && col >= preview.c0 && col <= preview.c1;
+        var first = s.a && !s.b && s.a[0] === row && s.a[1] === col;
+        var cell = el('button', 'bg-cell' + (rock ? ' is-rock' : '') + (inR ? (r ? ' is-in' : ' is-shade') : '') + (inR && ok ? ' is-plant' : '') + (first ? ' is-first' : ''), rock ? '●' : (inR && ok ? '♣' : ''));
+        cell.type = 'button'; cell.setAttribute('aria-label', 'Fila ' + (row + 1) + ', columna ' + (col + 1) + (rock ? ', piedra' : ''));
+        cell.addEventListener('click', function(){ var res = engine.tap(row, col); hov = null; if (res.type === 'note') { show(res.text, 'warn'); speak('note'); } else if (res.type === 'corner') { show(''); speak(res.first ? 'corner1' : 'corner2'); } renderGreenhouse(); });
+        cell.addEventListener('mouseenter', function(){ if (s.a && !s.b && !n.plans) { hov = [row, col]; renderGreenhouseShade(); } });
+        grid.appendChild(cell);
+      })(y, x);
+      board.appendChild(grid);
+      var dims = r ? (r.c1 - r.c0 + 1) + ' × ' + (r.r1 - r.r0 + 1) + ' m' : (preview ? (preview.c1 - preview.c0 + 1) + ' × ' + (preview.r1 - preview.r0 + 1) + ' m' : '— × —');
+      var bar = el('div', 'bg-bar');
+      bar.appendChild(el('span', 'bg-dims', 'Tu plano: ' + dims));
+      if (n.plans) n.plans.forEach(function(pl, i){
+        var b = btn('secondary' + (s.plan === i ? ' is-selected' : ''), 'Plano ' + pl.id + ' · de ' + pl.who, function(){ if (engine.choosePlan(i)) { show(''); speak('plan'); renderGreenhouse(); } });
+        bar.appendChild(b);
+      });
+      else bar.appendChild(btn('secondary', 'Borrar', function(){ engine.clear(); hov = null; show(''); renderGreenhouse(); }));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak(engine.nivel().plans ? 'planStart' : 'start'); renderGreenhouse(); }));
+      else {
+        var go = btn('bg-go', '¡Construir!', function(){
+          var res = engine.build(); emit(res);
+          if (res.type === 'note') { show(res.text, 'warn'); speak('note'); }
+          if (res.type === 'wrong') { show(res.result.titulo + ' ' + res.result.cuenta + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+          if (res.type === 'level' || res.type === 'won') {
+            var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+            show(res.result.titulo + ' ' + res.result.cuenta + '.' + lesson, 'ok'); speak(res.type === 'won' ? 'win' : 'level');
+            if (res.type === 'won') win();
+          }
+          renderGreenhouse();
+        });
+        go.disabled = s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    // Solo la sombra al mover el mouse, sin rearmar todo (si no, se pierde el hover).
+    function renderGreenhouseShade(){
+      var s = engine.state, G = L.GRILLA, cells = board.querySelectorAll('.bg-cell');
+      var pv = s.a && hov ? {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])} : null;
+      Array.prototype.forEach.call(cells, function(cell, i){
+        var row = Math.floor(i / G.ancho), col = i % G.ancho;
+        cell.classList.toggle('is-shade', Boolean(pv && row >= pv.r0 && row <= pv.r1 && col >= pv.c0 && col <= pv.c1));
+      });
+      var d = board.querySelector('.bg-dims');
+      if (d && pv) d.textContent = 'Tu plano: ' + (pv.c1 - pv.c0 + 1) + ' × ' + (pv.r1 - pv.r0 + 1) + ' m';
+    }
+
+    // ----- Víveres a la cumbre -----
+    var flying = 0;
+    function curvePath(b, upto){
+      var pts = [];
+      for (var i = 0; i <= 40; i += 1) { var x = upto * i / 40; pts.push(sx(x).toFixed(1) + ' ' + sy(x * (b - x)).toFixed(1)); }
+      return 'M ' + pts.join(' L ');
+    }
+    function sx(x){ return 30 + x * 40; }
+    function sy(h){ return 250 - h * 4.6; }
+    function svgEl(tag, attrs){ var n = document.createElementNS('http://www.w3.org/2000/svg', tag); Object.keys(attrs).forEach(function(k){ n.setAttribute(k, String(attrs[k])); }); return n; }
+    function renderLauncher(flyB, progress){
+      var s = engine.state, n = engine.nivel();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Cajas: ' + Math.max(0, n.crates - (s.phase === 'out' ? n.crates : s.used)) + ' de ' + n.crates));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var svg = svgEl('svg', {viewBox: '0 0 540 280', class: 'bg-sky', role: 'img', 'aria-label': 'Campo de tiro de 0 a 12 metros'});
+      svg.appendChild(svgEl('rect', {x: 0, y: 250, width: 540, height: 30, class: 'bg-ground'}));
+      [10, 20, 30].forEach(function(h){ svg.appendChild(svgEl('line', {x1: 0, y1: sy(h), x2: 540, y2: sy(h), class: 'bg-hline'})); var ht = svgEl('text', {x: 4, y: sy(h) - 3, class: 'bg-ghost-t bg-hline-t'}); ht.textContent = h + ' m'; svg.appendChild(ht); });
+      for (var x = 0; x <= 12; x += 1) { svg.appendChild(svgEl('line', {x1: sx(x), y1: 250, x2: sx(x), y2: 256, class: 'bg-tick'})); var t = svgEl('text', {x: sx(x), y: 272, class: 'bg-tick-t'}); t.textContent = String(x); svg.appendChild(t); }
+      var hutX = n.kind === 'hut' ? n.target : (n.kind === 'both' ? 2 * n.target : null);
+      if (hutX !== null) { svg.appendChild(svgEl('rect', {x: sx(hutX) - 13, y: 232, width: 26, height: 18, class: 'bg-hut'})); svg.appendChild(svgEl('polygon', {points: (sx(hutX) - 17) + ',232 ' + sx(hutX) + ',218 ' + (sx(hutX) + 17) + ',232', class: 'bg-roof'})); }
+      if (n.kind !== 'hut') { var dy = sy(n.target * n.target); svg.appendChild(svgEl('circle', {cx: sx(n.target), cy: dy, r: 14, class: 'bg-drone-ring'})); svg.appendChild(svgEl('rect', {x: sx(n.target) - 10, y: dy - 5, width: 20, height: 10, rx: 3, class: 'bg-drone'})); }
+      s.ghosts.forEach(function(g){ svg.appendChild(svgEl('path', {d: curvePath(g, g), class: 'bg-ghost'})); var gt = svgEl('text', {x: sx(Math.min(g, 12.5)), y: 244, class: 'bg-ghost-t'}); gt.textContent = String(g); svg.appendChild(gt); });
+      if (flyB !== undefined) {
+        var upto = flyB * progress, hx = upto * (flyB - upto);
+        svg.appendChild(svgEl('path', {d: curvePath(flyB, upto), class: 'bg-trail'}));
+        svg.appendChild(svgEl('rect', {x: sx(upto) - 7, y: sy(hx) - 7, width: 14, height: 14, rx: 2, class: 'bg-crate'}));
+      } else if (s.last && (s.phase === 'levelWin' || s.phase === 'won')) svg.appendChild(svgEl('path', {d: curvePath(s.last.b, s.last.b), class: 'bg-trail'}));
+      svg.appendChild(svgEl('rect', {x: 14, y: 238, width: 22, height: 12, rx: 3, class: 'bg-cannon'}));
+      board.appendChild(svg);
+      var bar = el('div', 'bg-bar bg-formula');
+      bar.appendChild(el('span', 'bg-formula-t', 'h(x) = −x² +'));
+      var busy = flyB !== undefined;
+      var dec = btn('secondary', '−', function(){ if (engine.setB(-1)) { show(''); speak('setB'); renderLauncher(); } }); dec.setAttribute('aria-label', 'Bajar el número del lanzador'); dec.disabled = busy || s.won || s.phase === 'levelWin';
+      var out = el('output', 'bg-formula-b', String(s.b)); out.setAttribute('aria-label', 'Número del lanzador');
+      var inc = btn('secondary', '+', function(){ if (engine.setB(1)) { show(''); speak('setB'); renderLauncher(); } }); inc.setAttribute('aria-label', 'Subir el número del lanzador'); inc.disabled = dec.disabled;
+      bar.appendChild(dec); bar.appendChild(out); bar.appendChild(inc); bar.appendChild(el('span', 'bg-formula-t', '· x'));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak('start'); renderLauncher(); }));
+      else {
+        var go = btn('bg-go', '¡Lanzar!', function(){
+          if (flying) return;
+          var b = s.b, t0 = 0, reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+          function done(){
+            flying = 0;
+            var res = engine.launch(); emit(res);
+            if (res.type === 'wrong') { show(res.result.titulo + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+            if (res.type === 'out') { show(res.result.titulo + '. ' + res.result.texto + ' Se terminaron las cajas: ' + L.VIVERES_TRUCO + ' Te llegan cajas nuevas.', 'bad'); speak('out'); }
+            if (res.type === 'level' || res.type === 'won') {
+              var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+              show('¡Entrega completa! Con b = ' + res.b + ' la caja cae en x = ' + res.b + ' y su cima queda en x = ' + String(res.b / 2).replace('.', ',') + '.' + lesson, 'ok');
+              speak(res.type === 'won' ? 'win' : 'level');
+              if (res.type === 'won') win();
+            }
+            renderLauncher();
+          }
+          if (reduce) { done(); return; }
+          function step(now){
+            if (!t0) t0 = now;
+            var pgr = Math.min(1, (now - t0) / 900);
+            renderLauncher(b, pgr);
+            if (pgr < 1) flying = requestAnimationFrame(step); else done();
+          }
+          flying = requestAnimationFrame(step);
+        });
+        go.disabled = busy || s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    var render = game.kind === 'base-sequence' ? renderSequence : game.kind === 'base-sort' ? renderSort : game.kind === 'base-greenhouse' ? renderGreenhouse : game.kind === 'base-launcher' ? function(){ renderLauncher(); } : renderEscoba;
+    speak(game.kind === 'base-greenhouse' && game.levels[0].plans ? 'planStart' : 'start');
     render();
-    return {engine: engine, destroy: function(){ clearTimeout(timer); container.replaceChildren(); }};
+    return {engine: engine, destroy: function(){ clearTimeout(timer); if (flying) cancelAnimationFrame(flying); flying = 0; container.replaceChildren(); }};
   }
 
-  root.CRIOS_BASE_GAMES = Object.freeze({mount: mount, createEngine: createEngine, total: total, KINDS: Object.freeze(['base-sequence', 'base-sort', 'base-escoba'])});
+  root.CRIOS_BASE_GAMES = Object.freeze({mount: mount, createEngine: createEngine, total: total, KINDS: Object.freeze(['base-sequence', 'base-sort', 'base-escoba', 'base-greenhouse', 'base-launcher'])});
 })(typeof window !== 'undefined' ? window : this);
 
 ;

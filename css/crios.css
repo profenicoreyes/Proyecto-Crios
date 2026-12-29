@@ -692,3 +692,33 @@
 .bg-arrow,.blueprint svg.bg-arrow{width:34px;height:34px;max-height:34px;flex:0 0 auto;stroke:#0b6e94;stroke-width:3;fill:#0b6e94}
 .bg-done{margin:0;padding-left:18px;line-height:1.6}
 @media (prefers-reduced-motion:reduce){.bg-aria.is-talking .bg-aria-face,.bg-banner.bad{animation:none}}
+/* El invernadero y Víveres a la cumbre */
+.bg-goal-name{font-size:1.1rem}
+.bg-level-goal{margin:0;line-height:1.45}
+.bg-grid{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:2px;padding:6px;border-radius:12px;background:#f4fbff;max-width:560px}
+.bg-cell{aspect-ratio:1;padding:0;border:1px solid #c9dcef;border-radius:3px;background:#fff;color:#2e8a4a;font-weight:900;font-size:.9rem;cursor:pointer;min-width:0}
+.bg-cell.is-rock{background:#56657a;color:#c9d3df;cursor:not-allowed}
+.bg-cell.is-shade{background:#bfe8ff}
+.bg-cell.is-in{background:#78ddff}
+.bg-cell.is-plant{background:#bff2c9}
+.bg-cell.is-first{background:#ffb62e}
+.bg-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bg-dims{font-weight:900;color:#ffe27a;margin-right:auto}
+.bg-bar .btn.is-selected{outline:2px solid var(--warn);outline-offset:2px}
+.bg-sky,.blueprint svg.bg-sky{width:100%;height:auto;max-height:280px;border-radius:12px;background:linear-gradient(#10284d,#1d3f6e)}
+.bg-ground{fill:#eaf4ff}
+.bg-tick{stroke:#4a6a8f;stroke-width:2}
+.bg-tick-t{fill:#25466e;font:700 11px Inter,sans-serif;text-anchor:middle}
+.bg-hut{fill:#d84c3e}.bg-roof{fill:#f4fbff}
+.bg-drone{fill:#ffb62e}.bg-drone-ring{fill:none;stroke:#ffe27a;stroke-width:2;stroke-dasharray:4 4}
+.bg-ghost{fill:none;stroke:#fff;stroke-opacity:.3;stroke-width:2;stroke-dasharray:3 6}
+.bg-ghost-t{fill:#fff;fill-opacity:.7;font:700 11px Inter,sans-serif;text-anchor:middle}
+.bg-trail{fill:none;stroke:#ffe27a;stroke-width:3;stroke-dasharray:7 6}
+.bg-crate{fill:#c98a3d;stroke:#6b4215;stroke-width:2}
+.bg-cannon{fill:#5d6b7d}
+.bg-formula{justify-content:center;padding:8px 12px;border-radius:12px;background:#11264a}
+.bg-formula-t{font-weight:900;font-size:1.3rem}
+.bg-formula-b{min-width:44px;text-align:center;font-weight:900;font-size:1.8rem;color:#ffe27a}
+.bg-sky,.blueprint svg.bg-sky{max-height:230px}
+.bg-hline{stroke:#fff;stroke-opacity:.12;stroke-dasharray:2 6}
+.bg-hline-t{text-anchor:start}

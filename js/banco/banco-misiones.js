@@ -14,6 +14,8 @@
  *   ordenar    → crios.game.sequence (Ordená y ejecutá)
  *   repartir   → crios.game.sort (Repartí en la base)
  *   escoba     → crios.game.escoba (La escoba)
+ *   invernadero → crios.game.greenhouse (El invernadero)
+ *   viveres    → crios.game.launcher (Víveres a la cumbre)
  *
  * Fuentes: cada misión de los formatos nuevos dice de dónde salió en su campo
  * fuente. Los ítems que se agregaron para completar un juego están marcados ahí.
@@ -65,7 +67,9 @@
     minijuego: 'Minijuego',
     ordenar: 'Ordená y ejecutá',
     repartir: 'Repartí en la base',
-    escoba: 'La escoba'
+    escoba: 'La escoba',
+    invernadero: 'El invernadero',
+    viveres: 'Víveres a la cumbre'
   };
 
   // ---------- Ayudas para escribir las misiones ----------
@@ -126,10 +130,12 @@
   var INSTRUCCIONES = {
     ordenar: 'Tocá los pasos en el orden en que hay que hacerlos y apretá Ejecutar. Si uno está fuera de lugar, la máquina se traba ahí y te explica por qué.',
     repartir: 'Elegí cada cosa de la mesa y tocá el módulo donde va. Cuando esté todo repartido, cerrá las escotillas.',
-    escoba: 'Elegí cartas de la mesa para juntarlas con la tuya. Cuando creas que llegan justo al objetivo, cantá ¡Escoba!'
+    escoba: 'Elegí cartas de la mesa para juntarlas con la tuya. Cuando creas que llegan justo al objetivo, cantá ¡Escoba!',
+    invernadero: 'Tocá una casilla del terreno para la primera esquina y otra para la esquina opuesta. Cuando creas que da la superficie y alcanza el caño, tocá ¡Construir!',
+    viveres: 'Cambiá el número del lanzador con − y + y tocá ¡Lanzar! Si fallás, la línea punteada te muestra tu tiro anterior.'
   };
-  var HANDLERS = {ordenar: 'crios.game.sequence', repartir: 'crios.game.sort', escoba: 'crios.game.escoba'};
-  var ACTIVIDADES = {ordenar: 'minijuego-ordenar', repartir: 'minijuego-repartir', escoba: 'minijuego-escoba'};
+  var HANDLERS = {ordenar: 'crios.game.sequence', repartir: 'crios.game.sort', escoba: 'crios.game.escoba', invernadero: 'crios.game.greenhouse', viveres: 'crios.game.launcher'};
+  var ACTIVIDADES = {ordenar: 'minijuego-ordenar', repartir: 'minijuego-repartir', escoba: 'minijuego-escoba', invernadero: 'minijuego-invernadero', viveres: 'minijuego-viveres'};
   function juegoBase(formato, m, game){
     return {missionId: m.id, moduleId: null, curriculumId: m.curriculo, handlerId: HANDLERS[formato], handlerVersion: '1.0.0',
       payload: {metadata: metadata(m, ACTIVIDADES[formato]), game: game,
@@ -150,6 +156,9 @@
     return juegoBase('escoba', m, {mode: m.modo, target: m.objetivoValor || '0', goalText: m.objetivoTexto,
       rounds: m.rondas.map(function(r){ return {hand: r[0], table: r[1]}; })});
   }
+  // niveles: ver base-games-logic.js (invernadero: area, stock, rocks, plans; víveres: kind, target, crates).
+  function invernadero(m){ return juegoBase('invernadero', m, {levels: m.niveles}); }
+  function viveres(m){ return juegoBase('viveres', m, {levels: m.niveles}); }
   function nro(t){ return {text: t, value: t}; }
   function ion(t, carga, simbolo){ return {text: t, value: carga, symbol: simbolo}; }
   function vec(x, y){ var f = function(n){ return n < 0 ? '−' + (-n) : String(n); }; return {text: '(' + f(x) + '; ' + f(y) + ')', value: [x, y]}; }
@@ -657,7 +666,66 @@
         [vec(0, -6), [vec(2, 3), vec(0, 3), vec(4, 3), vec(-2, 3), vec(1, 2), vec(-4, 3)]],
         [vec(5, 0), [vec(-3, 4), vec(-1, 0), vec(-3, -4), vec(-2, -4), vec(0, 4), vec(-2, 0)]]
       ]
+    }),
+
+    // ===== El invernadero =====
+    invernadero({
+      id: 'bk-invernadero-sosa', numero: 'I1', titulo: 'El invernadero de la Dra. Sosa', corto: 'Superficie y borde', subtitulo: 'El invernadero', mapa: 'm-green',
+      icono: '🌱', personaje: 'sosa',
+      gancho: 'La Dra. Sosa quiere cultivar verduras, pero el caño de calefacción no da para cualquier forma.',
+      recompensa: 'El invernadero queda funcionando y hay verduras frescas en la base.',
+      fuente: 'Armada para CRIOS; no sale de un examen.',
+      lugar: 'Invernadero', objetivo: 'Diferenciar superficie y perímetro: misma superficie con distinto borde, y la mayor superficie con un borde fijo.',
+      clase: ['matematica', 'geometria', 'perimetros', PRIMARIA], dificultad: 2, minutos: 10,
+      etiquetas: ['invernadero', 'area', 'perimetro', 'rectangulos'],
+      ubicaciones: [u('matematica', 'areas', 'EBI', [5, 6]), u('matematica', 'areas', 'EBI', [7])],
+      curriculo: 'anep-ebi-matematica-t4-g5g6',
+      aria: 'La Dra. Sosa quiere un invernadero. El caño de calefacción tiene que dar toda la vuelta, y hay poco.',
+      historia: 'Marcá en el terreno un invernadero rectangular. Tiene que tener la superficie que pide la Dra. Sosa, y el caño de calefacción tiene que alcanzar para dar toda la vuelta.',
+      pista: 'La superficie es largo por ancho. La vuelta del caño es la suma de los cuatro lados. Con la misma superficie, la forma más cuadrada gasta menos caño.',
+      niveles: [
+        {name: '¿Cuál plano?', goal: 'Tano y Rulo dibujaron un plano de 12 m² cada uno. Elegí el que se puede construir con 14 m de caño.', area: 12, stock: 14, rocks: [],
+          plans: [{id: 'A', who: 'Tano', r0: 1, c0: 1, r1: 2, c1: 6}, {id: 'B', who: 'Rulo', r0: 3, c0: 8, r1: 6, c1: 10}],
+          lesson: 'Los dos tienen 12 m², pero A necesita 6 + 2 + 6 + 2 = 16 m de caño y B solo 3 + 4 + 3 + 4 = 14 m. Misma superficie, distinto borde.'},
+        {name: 'Tu primer plano', goal: 'La Dra. Sosa necesita 18 m² de cultivo. Hay 18 m de caño.', area: 18, stock: 18, rocks: [[6, 11], [1, 12]],
+          lesson: '18 m² con 18 m de caño: solo 3 × 6 alcanza. 2 × 9 también da 18 m², pero pide 22 m.'},
+        {name: 'Más grande', goal: 'Ahora necesita 24 m² de cultivo. Hay 20 m de caño.', area: 24, stock: 20, rocks: [[0, 5], [7, 2], [4, 12]],
+          lesson: 'Mismos 24 m², muchas formas: 1 × 24 no entra, 2 × 12, 3 × 8, 4 × 6. La más cuadrada es la que menos caño gasta.'},
+        {name: 'Terreno difícil', goal: 'Otra vez 24 m², pero el terreno está lleno de piedras. Hay 22 m de caño.', area: 24, stock: 22,
+          rocks: [[3, 0], [3, 1], [3, 2], [3, 3], [3, 4], [3, 5], [3, 6], [3, 7], [3, 8], [3, 9], [3, 10], [3, 11], [3, 12], [3, 13], [5, 4], [5, 9]],
+          lesson: 'Las piedras no dejaban armar 4 × 6, así que hubo que buscar otra forma con la misma superficie: 3 × 8.'},
+        {name: 'El más grande', goal: 'Con 16 m de caño, armá el invernadero más grande posible.', area: null, stock: 16, rocks: [],
+          lesson: 'Con un borde fijo, el cuadrado encierra la mayor superficie. Para la clase: ¿y con 24 m de caño?'}
+      ]
+    }),
+
+    // ===== Víveres a la cumbre =====
+    viveres({
+      id: 'bk-viveres-cumbre', numero: 'V1', titulo: 'Víveres a la cumbre', corto: 'Raíces y vértice', subtitulo: 'Víveres a la cumbre', mapa: 'm-hangar',
+      icono: '📦', personaje: 'pipo',
+      gancho: 'Pipo manda víveres al refugio de la cumbre con un lanzador. ¿Qué número tiene que poner?',
+      recompensa: 'Los víveres llegan al refugio y al dron.',
+      fuente: 'Armada para CRIOS; no sale de un examen.',
+      lugar: 'Base de la montaña', objetivo: 'Relacionar las raíces y el vértice de h(x) = −x² + b·x con el número b.',
+      clase: ['matematica', 'algebra', 'funcionesCuadraticas', MEDIA], dificultad: 3, minutos: 10,
+      etiquetas: ['viveres', 'parabola', 'raices', 'vertice'],
+      ubicaciones: [u('matematica', 'funciones-cuadraticas', 'EBI', [9]), u('matematica', 'funciones-cuadraticas', 'EMS', [1]), u('fisica', 'movimiento', 'EMS', [1])],
+      curriculo: 'anep-ebi-matematica-t6-g9',
+      aria: 'El refugio de la cumbre se quedó sin víveres. Pipo tiene un lanzador: vos elegís el número.',
+      historia: 'El lanzador tira cada caja siguiendo la curva h(x) = −x² + b·x, con x en metros. Vos elegís b. Hacé que la caja llegue al refugio, pase por el dron o las dos cosas.',
+      pista: 'La caja vuelve al suelo cuando h(x) = 0: x · (b − x) = 0. ¿En qué x pasa eso? La cima queda justo en la mitad.',
+      niveles: [
+        {name: 'Primera entrega', goal: 'Llevá la caja hasta el refugio.', kind: 'hut', target: 8, crates: 3,
+          lesson: 'La caja cae en x = b: ese número es justo la distancia. ¿Por qué? Porque −x² + bx = x·(b − x) vale 0 en x = b.'},
+        {name: 'Más lejos', goal: 'El refugio de la cumbre queda más lejos.', kind: 'hut', target: 11, crates: 3,
+          lesson: 'Ya no hace falta probar: si el refugio está en 11, el lanzador va en 11.'},
+        {name: 'El dron', goal: 'El dron escanea la caja en lo más alto del vuelo. Hacé que pase justo por él.', kind: 'drone', target: 5, crates: 3,
+          lesson: 'La cima está en la mitad del tiro: x = b ÷ 2. Con b = 10, en x = 5 y a 5 × 5 = 25 m.'},
+        {name: 'Doble misión', goal: 'Que pase por el dron y caiga en el refugio, con la misma caja.', kind: 'both', target: 6, crates: 3,
+          lesson: 'Con b = 12 cae en 12 y su cima pasa por x = 6, a 36 m. Para la clase: ¿qué número usarían para un refugio en x = 9 y dónde pondrían el dron?'}
+      ]
     })
+
 
   ];
 

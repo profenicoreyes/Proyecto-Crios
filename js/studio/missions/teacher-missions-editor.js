@@ -196,6 +196,65 @@
     host.appendChild(addRound);
   }
 
+
+  function numero(value, onInput, min, max){ return input(value, function(v){ onInput(v === '' ? '' : Number(v)); }, {type: 'number', min: min, max: max, step: 1}); }
+  function editorNiveles(host, rerender, formato){
+    var levels = model.juego.levels, T = M();
+    host.appendChild(make('p', 'tm-help', formato === 'invernadero'
+      ? 'Cada nivel es un pedido (de 1 a 6). Te aviso si un nivel no se puede resolver con ese caño o esas piedras. Tocá las casillas del terreno para poner o sacar piedras.'
+      : 'Cada nivel es una entrega (de 1 a 6). El refugio está en x = b; la cima del vuelo, donde está el dron, en x = b ÷ 2.'));
+    levels.forEach(function(n, i){
+      var box = make('div', 'tm-round');
+      var head = make('div', 'tm-round-head');
+      head.appendChild(make('strong', '', 'Nivel ' + (i + 1)));
+      head.appendChild(rowControls(levels, i, 1, 6, rerender));
+      box.appendChild(head);
+      var cols = make('div', 'tm-cols');
+      cols.appendChild(field('Nombre del nivel', input(n.name, function(v){ n.name = v; changed(); }, {maxlength: 30})));
+      cols.appendChild(field('Qué pide (lo lee el alumno)', input(n.goal, function(v){ n.goal = v; changed(); }, {maxlength: 160})));
+      if (formato === 'invernadero') {
+        var tipo = n.plans ? 'planos' : (n.area === null ? 'max' : 'area');
+        cols.appendChild(field('Tipo de nivel', select([{id: 'area', texto: 'Superficie pedida'}, {id: 'max', texto: 'El más grande posible'}, {id: 'planos', texto: 'Elegir entre 2 planos'}], tipo, function(v){
+          delete n.plans;
+          if (v === 'max') n.area = null;
+          else { if (n.area === null) n.area = 12; if (v === 'planos') n.plans = [{id: 'A', who: 'Tano', r0: 0, c0: 0, r1: 1, c1: 5}, {id: 'B', who: 'Rulo', r0: 3, c0: 8, r1: 5, c1: 11}]; }
+          rerender();
+        })));
+        if (n.area !== null) cols.appendChild(field('Superficie pedida (m²)', numero(n.area, function(v){ n.area = v; changed(); }, 1, 112)));
+        cols.appendChild(field('Caño (m)', numero(n.stock, function(v){ n.stock = v; changed(); }, 4, 44)));
+      } else {
+        cols.appendChild(field('Objetivo', select([{id: 'hut', texto: 'Llegar al refugio'}, {id: 'drone', texto: 'Pasar por el dron (cima)'}, {id: 'both', texto: 'Las dos cosas'}], n.kind, function(v){ n.kind = v; if (v !== 'hut' && n.target > 6) n.target = 5; rerender(); })));
+        cols.appendChild(field(n.kind === 'hut' ? 'Refugio en x =' : 'Dron en x =', numero(n.target, function(v){ n.target = v; changed(); }, n.kind === 'hut' ? 2 : 1, n.kind === 'hut' ? 12 : 6), n.kind === 'both' ? 'El refugio queda en el doble.' : ''));
+        cols.appendChild(field('Cajas por intento', numero(n.crates, function(v){ n.crates = v; changed(); }, 1, 5)));
+      }
+      cols.appendChild(field('Qué se aprende al ganar (opcional)', input(n.lesson || '', function(v){ n.lesson = v; changed(); }, {maxlength: 240})));
+      box.appendChild(cols);
+      if (formato === 'invernadero') {
+        if (n.plans) n.plans.forEach(function(pl, k){
+          var row = make('div', 'tm-cols');
+          row.appendChild(field('Plano ' + pl.id + ': lo dibujó', input(pl.who, function(v){ pl.who = v; changed(); }, {maxlength: 20})));
+          [['r0', 'Fila de arriba'], ['c0', 'Columna izquierda'], ['r1', 'Fila de abajo'], ['c1', 'Columna derecha']].forEach(function(f){
+            row.appendChild(field(f[1], numero(pl[f[0]] + 1, function(v){ pl[f[0]] = Number(v) - 1; changed(); }, 1, f[0][0] === 'r' ? 8 : 14)));
+          });
+          box.appendChild(row);
+        });
+        var grid = make('div', 'tm-rocks'); grid.setAttribute('aria-label', 'Piedras del terreno');
+        for (var r = 0; r < 8; r += 1) for (var c = 0; c < 14; c += 1) (function(rr, cc){
+          var on = n.rocks.some(function(p){ return p[0] === rr && p[1] === cc; });
+          var b = make('button', 'tm-rock' + (on ? ' is-on' : ''), on ? '●' : ''); b.type = 'button';
+          b.setAttribute('aria-label', 'Fila ' + (rr + 1) + ', columna ' + (cc + 1) + (on ? ': piedra' : ': libre'));
+          b.addEventListener('click', function(){ var i2 = n.rocks.findIndex(function(p){ return p[0] === rr && p[1] === cc; }); if (i2 === -1) n.rocks.push([rr, cc]); else n.rocks.splice(i2, 1); rerender(); });
+          grid.appendChild(b);
+        })(r, c);
+        box.appendChild(field('Piedras (tocá para poner o sacar)', grid));
+      }
+      host.appendChild(box);
+    });
+    var add = button('small', '+ Agregar nivel', function(){ levels.push(T.nivelVacio(formato)); rerender(); });
+    add.disabled = levels.length >= 6;
+    host.appendChild(add);
+  }
+
   // ---------- Diálogo ----------
   function render(){
     var T = M(), f = T.FORMATOS[model.formato];
@@ -238,7 +297,8 @@
     var again = function(){ render(); };
     if (model.formato === 'ordenar') editorOrdenar(editor, again);
     else if (model.formato === 'repartir') editorRepartir(editor, again);
-    else editorEscoba(editor, again);
+    else if (model.formato === 'escoba') editorEscoba(editor, again);
+    else editorNiveles(editor, again, model.formato);
     juego.appendChild(editor);
     panel.appendChild(juego);
 

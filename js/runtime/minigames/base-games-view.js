@@ -1,7 +1,7 @@
 /* CRIOS — vista de los juegos de la base: Ordená y ejecutá, Repartí en la base y La escoba
  *
  * mount(host, game, {onWin, onEvent}) dibuja el juego que indique game.kind
- * (base-sequence, base-sort o base-escoba) y devuelve {engine, destroy}.
+ * (base-sequence, base-sort, base-escoba, base-greenhouse o base-launcher) y devuelve {engine, destroy}.
  * Arriba van las instrucciones, después A.R.I.A. (que cambia de frase y se
  * mueve mientras habla) y debajo el tablero. Cada error muestra un cartel que
  * explica qué pasó; al terminar se llama onWin(cantidad) con la cantidad de
@@ -92,15 +92,87 @@
       reset: reset
     };
   }
+
+  function greenhouseEngine(game){
+    var state;
+    function reset(){ state = {level: 0, a: null, b: null, phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    function rect(){
+      var n = nivel();
+      if (state.a && state.b) return {r0: Math.min(state.a[0], state.b[0]), r1: Math.max(state.a[0], state.b[0]), c0: Math.min(state.a[1], state.b[1]), c1: Math.max(state.a[1], state.b[1])};
+      if (n.plans && state.plan !== undefined && state.plan !== null) { var pl = n.plans[state.plan]; return {r0: pl.r0, r1: pl.r1, c0: pl.c0, c1: pl.c1}; }
+      return null;
+    }
+    return {
+      get state(){ return state; }, nivel: nivel, rect: rect,
+      tap: function(r, c){
+        var n = nivel();
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (n.plans) return {type: 'note', text: 'En este nivel no se dibuja: elegí uno de los dos planos.'};
+        if ((n.rocks || []).some(function(p){ return p[0] === r && p[1] === c; })) return {type: 'note', text: 'Ahí hay una piedra.'};
+        state.phase = 'aim';
+        if (!state.a || state.b) { state.a = [r, c]; state.b = null; return {type: 'corner', first: true}; }
+        state.b = [r, c]; return {type: 'corner', first: false};
+      },
+      choosePlan: function(i){ var n = nivel(); if (!n.plans || !n.plans[i] || state.won || state.phase === 'levelWin') return false; state.plan = i; state.phase = 'aim'; return true; },
+      clear: function(){ if (state.phase === 'levelWin' || state.won) return; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; },
+      build: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        var r = rect();
+        if (!r) return {type: 'note', text: nivel().plans ? 'Primero elegí un plano.' : (state.a ? 'Falta la esquina opuesta.' : 'Primero marcá el invernadero en el terreno.')};
+        var ev = L.evaluarInvernadero(nivel(), r);
+        if (ev.aviso) return {type: 'note', text: ev.aviso};
+        state.tries += 1; state.last = ev;
+        if (!ev.ok) { state.phase = 'done'; return {type: 'wrong', result: ev}; }
+        if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', result: ev}; }
+        state.phase = 'levelWin'; return {type: 'level', result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.a = null; state.b = null; state.plan = null; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
+  function launcherEngine(game){
+    var state;
+    function reset(){ state = {level: 0, b: 4, used: 0, ghosts: [], phase: 'aim', tries: 0, won: false, last: null}; }
+    reset();
+    function nivel(){ return game.levels[state.level]; }
+    return {
+      get state(){ return state; }, nivel: nivel,
+      setB: function(delta){
+        if (state.won || state.phase === 'levelWin') return false;
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        state.b = Math.max(L.LANZADOR.bMin, Math.min(L.LANZADOR.bMax, state.b + delta)); state.phase = 'aim'; return true;
+      },
+      launch: function(){
+        if (state.won || state.phase === 'levelWin') return {type: 'ignored'};
+        if (state.phase === 'out') { state.used = 0; state.ghosts = []; }
+        var n = nivel(), ev = L.evaluarViveres(n, state.b);
+        state.tries += 1; state.used += 1; state.last = {b: state.b, result: ev};
+        if (ev.ok) {
+          if (state.level >= game.levels.length - 1) { state.won = true; state.phase = 'won'; return {type: 'won', b: state.b}; }
+          state.phase = 'levelWin'; return {type: 'level', b: state.b};
+        }
+        state.ghosts.push(state.b);
+        if (state.used >= n.crates) { state.phase = 'out'; return {type: 'out', b: state.b, result: ev}; }
+        state.phase = 'miss'; return {type: 'wrong', b: state.b, result: ev};
+      },
+      next: function(){ if (state.phase !== 'levelWin') return false; state.level += 1; state.used = 0; state.ghosts = []; state.phase = 'aim'; state.last = null; return true; },
+      reset: reset
+    };
+  }
   function createEngine(game){
     if (game.kind === 'base-sequence') return sequenceEngine(game);
     if (game.kind === 'base-sort') return sortEngine(game);
     if (game.kind === 'base-escoba') return escobaEngine(game);
+    if (game.kind === 'base-greenhouse') return greenhouseEngine(game);
+    if (game.kind === 'base-launcher') return launcherEngine(game);
     throw new Error('Unknown base game: ' + game.kind);
   }
   function total(game){
     if (game.kind === 'base-sequence') return game.steps.length;
     if (game.kind === 'base-sort') return game.items.length;
+    if (game.kind === 'base-greenhouse' || game.kind === 'base-launcher') return game.levels.length;
     return game.rounds.length;
   }
 
@@ -127,6 +199,25 @@
       right: ['¡Escoba! Vamos con la próxima mano.', '¡Justo! Nueva mano.', '¡Bien ahí! Seguimos.'],
       incomplete: ['Elegí al menos una carta de la mesa.'],
       win: ['¡Todas las manos hechas! Módulo recuperado.', '¡Escoba en todas! Excelente.', '¡Listo! Llegaste justo en todas las rondas.']
+    },
+    'base-greenhouse': {
+      start: ['Tocá una casilla del terreno: va a ser una esquina. Después tocá la esquina opuesta.', 'Cada casilla es 1 m por 1 m. Pensá qué largo por qué ancho da la superficie pedida.', 'Dos cuentas: la superficie (largo por ancho) y la vuelta del caño (los cuatro lados).'],
+      corner1: ['Ahora tocá la esquina opuesta, en diagonal.', 'Mové el mouse y mirá la sombra: así queda tu invernadero.', 'Falta la esquina de enfrente.'],
+      corner2: ['Antes de construir: ¿da la superficie? ¿Alcanza el caño para dar la vuelta?', 'Si no te convence, tocá Borrar y probá otra forma.', 'Sumá los cuatro lados, no solo dos.'],
+      planStart: ['Hay dos planos con la misma superficie, pero a uno no le alcanza el caño. Elegí el que se puede construir.', 'Lo que cambia entre los dos planos es el borde. Elegí uno y revisalo.'],
+      plan: ['Sumá la vuelta completa de ese plano: ¿alcanza el caño?', 'Los dos tienen la misma superficie. Lo que cambia es el borde.', 'Contá lado por lado antes de construir.'],
+      note: ['Ojo: leé el cartel.', 'Probá en otro lugar.'],
+      wrong: ['No pasa nada, así se aprende. Leé el cartel y probá otra forma.', 'Casi. El cartel te dice qué cuenta no dio.', 'Probá cambiando el largo y el ancho, sin cambiar la superficie.', 'Los ingenieros también prueban varias veces.'],
+      level: ['¡Invernadero en marcha! Leé el cartel y pasá al siguiente nivel.', '¡Bien ahí! La Dra. Sosa ya está plantando.', '¡Funcionó! Hay algo para pensar en el cartel.'],
+      win: ['¡Todos los invernaderos funcionando! Módulo recuperado.', '¡Excelente! La base tiene verduras para todo el invierno.', '¡Lo lograste en todos los niveles!']
+    },
+    'base-launcher': {
+      start: ['El número amarillo controla el lanzador. Cambialo con − y + y ¡lanzá!', 'La primera caja es para mirar qué pasa. Cada tiro deja una línea punteada.', 'h(x) = −x² + b·x: vos elegís b.'],
+      setB: ['Cuando quieras, ¡lanzá!', 'Un número más grande manda la caja más lejos y más alto.', 'Compará con tu tiro anterior: ¿te faltó o te pasaste?'],
+      wrong: ['Mirá el cartel: ahí te cuento qué pasó.', 'Casi. Ajustá el número.', 'Cada tiro errado es un dato: ¿qué relación ves entre el número y dónde cae?', 'Mirá dónde cayó y con qué número la tiraste.'],
+      out: ['Se terminaron las cajas, pero te explico el truco. Te llegan cajas nuevas.', 'Leé el truco del cartel y probá de nuevo.'],
+      level: ['¡Entrega completa! Leé el cartel y pasá al siguiente nivel.', '¡Justo! Ahí está el truco: leé el cartel.', '¡Bien ahí! El refugio tiene víveres.'],
+      win: ['¡Todas las entregas hechas! Módulo recuperado.', '¡Excelente! Llegaron todos los víveres.', '¡Lo lograste en todos los niveles!']
     }
   };
 
@@ -288,11 +379,149 @@
       }));
     }
 
-    var render = game.kind === 'base-sequence' ? renderSequence : game.kind === 'base-sort' ? renderSort : renderEscoba;
-    speak('start');
+
+    // ----- El invernadero -----
+    var hov = null;
+    function renderGreenhouse(){
+      var s = engine.state, n = engine.nivel(), G = L.GRILLA, r = engine.rect();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Caño: ' + n.stock + ' m' + (n.area !== null ? ' · Pide: ' + n.area + ' m²' : '')));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var preview = r;
+      if (!preview && s.a && hov && !n.plans) preview = {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])};
+      var grid = el('div', 'bg-grid'); grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', 'Terreno de ' + G.ancho + ' por ' + G.alto + ' metros. Cada casilla es 1 m por 1 m');
+      var ok = s.phase === 'levelWin' || s.phase === 'won';
+      for (var y = 0; y < G.alto; y += 1) for (var x = 0; x < G.ancho; x += 1) (function(row, col){
+        var rock = (n.rocks || []).some(function(p){ return p[0] === row && p[1] === col; });
+        var inR = preview && row >= preview.r0 && row <= preview.r1 && col >= preview.c0 && col <= preview.c1;
+        var first = s.a && !s.b && s.a[0] === row && s.a[1] === col;
+        var cell = el('button', 'bg-cell' + (rock ? ' is-rock' : '') + (inR ? (r ? ' is-in' : ' is-shade') : '') + (inR && ok ? ' is-plant' : '') + (first ? ' is-first' : ''), rock ? '●' : (inR && ok ? '♣' : ''));
+        cell.type = 'button'; cell.setAttribute('aria-label', 'Fila ' + (row + 1) + ', columna ' + (col + 1) + (rock ? ', piedra' : ''));
+        cell.addEventListener('click', function(){ var res = engine.tap(row, col); hov = null; if (res.type === 'note') { show(res.text, 'warn'); speak('note'); } else if (res.type === 'corner') { show(''); speak(res.first ? 'corner1' : 'corner2'); } renderGreenhouse(); });
+        cell.addEventListener('mouseenter', function(){ if (s.a && !s.b && !n.plans) { hov = [row, col]; renderGreenhouseShade(); } });
+        grid.appendChild(cell);
+      })(y, x);
+      board.appendChild(grid);
+      var dims = r ? (r.c1 - r.c0 + 1) + ' × ' + (r.r1 - r.r0 + 1) + ' m' : (preview ? (preview.c1 - preview.c0 + 1) + ' × ' + (preview.r1 - preview.r0 + 1) + ' m' : '— × —');
+      var bar = el('div', 'bg-bar');
+      bar.appendChild(el('span', 'bg-dims', 'Tu plano: ' + dims));
+      if (n.plans) n.plans.forEach(function(pl, i){
+        var b = btn('secondary' + (s.plan === i ? ' is-selected' : ''), 'Plano ' + pl.id + ' · de ' + pl.who, function(){ if (engine.choosePlan(i)) { show(''); speak('plan'); renderGreenhouse(); } });
+        bar.appendChild(b);
+      });
+      else bar.appendChild(btn('secondary', 'Borrar', function(){ engine.clear(); hov = null; show(''); renderGreenhouse(); }));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak(engine.nivel().plans ? 'planStart' : 'start'); renderGreenhouse(); }));
+      else {
+        var go = btn('bg-go', '¡Construir!', function(){
+          var res = engine.build(); emit(res);
+          if (res.type === 'note') { show(res.text, 'warn'); speak('note'); }
+          if (res.type === 'wrong') { show(res.result.titulo + ' ' + res.result.cuenta + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+          if (res.type === 'level' || res.type === 'won') {
+            var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+            show(res.result.titulo + ' ' + res.result.cuenta + '.' + lesson, 'ok'); speak(res.type === 'won' ? 'win' : 'level');
+            if (res.type === 'won') win();
+          }
+          renderGreenhouse();
+        });
+        go.disabled = s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    // Solo la sombra al mover el mouse, sin rearmar todo (si no, se pierde el hover).
+    function renderGreenhouseShade(){
+      var s = engine.state, G = L.GRILLA, cells = board.querySelectorAll('.bg-cell');
+      var pv = s.a && hov ? {r0: Math.min(s.a[0], hov[0]), r1: Math.max(s.a[0], hov[0]), c0: Math.min(s.a[1], hov[1]), c1: Math.max(s.a[1], hov[1])} : null;
+      Array.prototype.forEach.call(cells, function(cell, i){
+        var row = Math.floor(i / G.ancho), col = i % G.ancho;
+        cell.classList.toggle('is-shade', Boolean(pv && row >= pv.r0 && row <= pv.r1 && col >= pv.c0 && col <= pv.c1));
+      });
+      var d = board.querySelector('.bg-dims');
+      if (d && pv) d.textContent = 'Tu plano: ' + (pv.c1 - pv.c0 + 1) + ' × ' + (pv.r1 - pv.r0 + 1) + ' m';
+    }
+
+    // ----- Víveres a la cumbre -----
+    var flying = 0;
+    function curvePath(b, upto){
+      var pts = [];
+      for (var i = 0; i <= 40; i += 1) { var x = upto * i / 40; pts.push(sx(x).toFixed(1) + ' ' + sy(x * (b - x)).toFixed(1)); }
+      return 'M ' + pts.join(' L ');
+    }
+    function sx(x){ return 30 + x * 40; }
+    function sy(h){ return 250 - h * 4.6; }
+    function svgEl(tag, attrs){ var n = document.createElementNS('http://www.w3.org/2000/svg', tag); Object.keys(attrs).forEach(function(k){ n.setAttribute(k, String(attrs[k])); }); return n; }
+    function renderLauncher(flyB, progress){
+      var s = engine.state, n = engine.nivel();
+      board.replaceChildren();
+      var head = el('div', 'bg-goal');
+      head.appendChild(el('span', 'bg-goal-k', 'NIVEL ' + (s.level + 1) + ' DE ' + game.levels.length));
+      head.appendChild(el('span', 'bg-goal-v bg-goal-name', n.name));
+      head.appendChild(el('span', 'bg-goal-r', 'Cajas: ' + Math.max(0, n.crates - (s.phase === 'out' ? n.crates : s.used)) + ' de ' + n.crates));
+      board.appendChild(head);
+      board.appendChild(el('p', 'bg-level-goal', n.goal));
+      var svg = svgEl('svg', {viewBox: '0 0 540 280', class: 'bg-sky', role: 'img', 'aria-label': 'Campo de tiro de 0 a 12 metros'});
+      svg.appendChild(svgEl('rect', {x: 0, y: 250, width: 540, height: 30, class: 'bg-ground'}));
+      [10, 20, 30].forEach(function(h){ svg.appendChild(svgEl('line', {x1: 0, y1: sy(h), x2: 540, y2: sy(h), class: 'bg-hline'})); var ht = svgEl('text', {x: 4, y: sy(h) - 3, class: 'bg-ghost-t bg-hline-t'}); ht.textContent = h + ' m'; svg.appendChild(ht); });
+      for (var x = 0; x <= 12; x += 1) { svg.appendChild(svgEl('line', {x1: sx(x), y1: 250, x2: sx(x), y2: 256, class: 'bg-tick'})); var t = svgEl('text', {x: sx(x), y: 272, class: 'bg-tick-t'}); t.textContent = String(x); svg.appendChild(t); }
+      var hutX = n.kind === 'hut' ? n.target : (n.kind === 'both' ? 2 * n.target : null);
+      if (hutX !== null) { svg.appendChild(svgEl('rect', {x: sx(hutX) - 13, y: 232, width: 26, height: 18, class: 'bg-hut'})); svg.appendChild(svgEl('polygon', {points: (sx(hutX) - 17) + ',232 ' + sx(hutX) + ',218 ' + (sx(hutX) + 17) + ',232', class: 'bg-roof'})); }
+      if (n.kind !== 'hut') { var dy = sy(n.target * n.target); svg.appendChild(svgEl('circle', {cx: sx(n.target), cy: dy, r: 14, class: 'bg-drone-ring'})); svg.appendChild(svgEl('rect', {x: sx(n.target) - 10, y: dy - 5, width: 20, height: 10, rx: 3, class: 'bg-drone'})); }
+      s.ghosts.forEach(function(g){ svg.appendChild(svgEl('path', {d: curvePath(g, g), class: 'bg-ghost'})); var gt = svgEl('text', {x: sx(Math.min(g, 12.5)), y: 244, class: 'bg-ghost-t'}); gt.textContent = String(g); svg.appendChild(gt); });
+      if (flyB !== undefined) {
+        var upto = flyB * progress, hx = upto * (flyB - upto);
+        svg.appendChild(svgEl('path', {d: curvePath(flyB, upto), class: 'bg-trail'}));
+        svg.appendChild(svgEl('rect', {x: sx(upto) - 7, y: sy(hx) - 7, width: 14, height: 14, rx: 2, class: 'bg-crate'}));
+      } else if (s.last && (s.phase === 'levelWin' || s.phase === 'won')) svg.appendChild(svgEl('path', {d: curvePath(s.last.b, s.last.b), class: 'bg-trail'}));
+      svg.appendChild(svgEl('rect', {x: 14, y: 238, width: 22, height: 12, rx: 3, class: 'bg-cannon'}));
+      board.appendChild(svg);
+      var bar = el('div', 'bg-bar bg-formula');
+      bar.appendChild(el('span', 'bg-formula-t', 'h(x) = −x² +'));
+      var busy = flyB !== undefined;
+      var dec = btn('secondary', '−', function(){ if (engine.setB(-1)) { show(''); speak('setB'); renderLauncher(); } }); dec.setAttribute('aria-label', 'Bajar el número del lanzador'); dec.disabled = busy || s.won || s.phase === 'levelWin';
+      var out = el('output', 'bg-formula-b', String(s.b)); out.setAttribute('aria-label', 'Número del lanzador');
+      var inc = btn('secondary', '+', function(){ if (engine.setB(1)) { show(''); speak('setB'); renderLauncher(); } }); inc.setAttribute('aria-label', 'Subir el número del lanzador'); inc.disabled = dec.disabled;
+      bar.appendChild(dec); bar.appendChild(out); bar.appendChild(inc); bar.appendChild(el('span', 'bg-formula-t', '· x'));
+      if (s.phase === 'levelWin') bar.appendChild(btn('bg-go', 'Siguiente nivel ›', function(){ engine.next(); show(''); speak('start'); renderLauncher(); }));
+      else {
+        var go = btn('bg-go', '¡Lanzar!', function(){
+          if (flying) return;
+          var b = s.b, t0 = 0, reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+          function done(){
+            flying = 0;
+            var res = engine.launch(); emit(res);
+            if (res.type === 'wrong') { show(res.result.titulo + '. ' + res.result.texto, 'bad'); speak('wrong'); }
+            if (res.type === 'out') { show(res.result.titulo + '. ' + res.result.texto + ' Se terminaron las cajas: ' + L.VIVERES_TRUCO + ' Te llegan cajas nuevas.', 'bad'); speak('out'); }
+            if (res.type === 'level' || res.type === 'won') {
+              var lesson = engine.nivel().lesson ? ' ' + engine.nivel().lesson : '';
+              show('¡Entrega completa! Con b = ' + res.b + ' la caja cae en x = ' + res.b + ' y su cima queda en x = ' + String(res.b / 2).replace('.', ',') + '.' + lesson, 'ok');
+              speak(res.type === 'won' ? 'win' : 'level');
+              if (res.type === 'won') win();
+            }
+            renderLauncher();
+          }
+          if (reduce) { done(); return; }
+          function step(now){
+            if (!t0) t0 = now;
+            var pgr = Math.min(1, (now - t0) / 900);
+            renderLauncher(b, pgr);
+            if (pgr < 1) flying = requestAnimationFrame(step); else done();
+          }
+          flying = requestAnimationFrame(step);
+        });
+        go.disabled = busy || s.won;
+        bar.appendChild(go);
+      }
+      board.appendChild(bar);
+    }
+    var render = game.kind === 'base-sequence' ? renderSequence : game.kind === 'base-sort' ? renderSort : game.kind === 'base-greenhouse' ? renderGreenhouse : game.kind === 'base-launcher' ? function(){ renderLauncher(); } : renderEscoba;
+    speak(game.kind === 'base-greenhouse' && game.levels[0].plans ? 'planStart' : 'start');
     render();
-    return {engine: engine, destroy: function(){ clearTimeout(timer); container.replaceChildren(); }};
+    return {engine: engine, destroy: function(){ clearTimeout(timer); if (flying) cancelAnimationFrame(flying); flying = 0; container.replaceChildren(); }};
   }
 
-  root.CRIOS_BASE_GAMES = Object.freeze({mount: mount, createEngine: createEngine, total: total, KINDS: Object.freeze(['base-sequence', 'base-sort', 'base-escoba'])});
+  root.CRIOS_BASE_GAMES = Object.freeze({mount: mount, createEngine: createEngine, total: total, KINDS: Object.freeze(['base-sequence', 'base-sort', 'base-escoba', 'base-greenhouse', 'base-launcher'])});
 })(typeof window !== 'undefined' ? window : this);

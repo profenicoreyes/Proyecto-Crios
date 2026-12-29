@@ -51,6 +51,15 @@ built=T.armarMision(esc);ok(built.ok,'ion escoba saved '+JSON.stringify(built.pr
 if(built.ok){eq(built.mision.missionSpec.payload.game.rounds[0].hand.text,'Mg²⁺','ion card text');eq(built.mision.missionSpec.payload.game.goalText,'carga total 0','default goal text');}
 const imposible=JSON.parse(JSON.stringify(esc));imposible.juego.rounds[0].table=[{symbol:'Na',value:1},{symbol:'K',value:1},{symbol:'Ca',value:2}];
 ok(T.validar(imposible).problemas.some(p=>/ninguna combinación/.test(p)),'unwinnable hand is reported');
+
+// El invernadero y Víveres: vacíos, ajustados y armados desde cero.
+['bk-invernadero-sosa','bk-viveres-cumbre'].forEach(id=>{const b=T.armarMision(T.desdeBanco(B.get(id)));ok(b.ok,id+' adjusted copy is valid '+JSON.stringify(b.problemas));});
+const inv=fill(T.vacia('invernadero'));inv.referencia='anep-ebi-matematica-t4-g5g6';inv.contenido='matematica.geometria.perimetros';
+Object.assign(inv.juego.levels[0],{name:'Huerta',goal:'Armá 12 m² con 14 m de caño.'});
+ok(T.armarMision(inv).ok,'blank greenhouse with one level saved '+JSON.stringify(T.validar(inv).problemas));
+inv.juego.levels[0].stock=10;ok(T.validar(inv).problemas.some(p=>/no hay ninguna forma/.test(p)),'impossible greenhouse level reported');
+const viv=fill(T.vacia('viveres'));viv.referencia='anep-ebi-matematica-t6-g9';viv.contenido='matematica.algebra.funcionesCuadraticas';
+Object.assign(viv.juego.levels[0],{name:'Entrega',goal:'Llegá al refugio.'});ok(T.armarMision(viv).ok,'blank launcher saved');
 // Ordená con pasos repetidos
 const ord=fill(T.vacia('ordenar'));ord.juego.steps=[{text:'a',why:'x'},{text:'A',why:'y'},{text:'b',why:'z'}];
 ok(T.validar(ord).problemas.some(p=>/repite/.test(p)),'repeated step reported');

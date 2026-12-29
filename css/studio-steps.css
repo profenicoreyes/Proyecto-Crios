@@ -518,3 +518,6 @@ body{
 .tm-stage{padding:16px;border-radius:14px;background:#0b1d2c;border:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
 .tm-stage-text{margin:0;line-height:1.5}
 @media (max-width:640px){.tm-row{flex-wrap:wrap}.tm-row-tools{width:100%;justify-content:flex-end}}
+.tm-rocks{display:grid;grid-template-columns:repeat(14,22px);gap:2px}
+.tm-rock{width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:3px;background:#f4fbff;color:#c9d3df;font-size:.7rem;cursor:pointer}
+.tm-rock.is-on{background:#56657a}
