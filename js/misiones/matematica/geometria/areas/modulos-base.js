@@ -112,7 +112,44 @@
     });
   }
 
+  // Ordená y ejecutá, Repartí en la base y La escoba: las reglas están en
+  // js/runtime/minigames/base-games-logic.js, igual que en el juego.
+  const JUEGOS_BASE = {'crios.game.sequence': ['ordenar', 'pasos'], 'crios.game.sort': ['repartir', 'cosas'], 'crios.game.escoba': ['escoba', 'rondas']};
+  function escaparTodo(texto){ return escapar(texto).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  function registrarJuegoBase(item){
+    const L = window.CRIOS_BASE_GAMES_LOGIC;
+    if (!L) return;
+    const formato = JUEGOS_BASE[item.handlerId][0];
+    const p = item.payload;
+    const m = p.metadata;
+    REGISTRO_MISIONES.registrar({
+      id: item.missionId,
+      banco: item.banco || null,
+      numero: m.number,
+      titulo: m.title,
+      nombreCorto: m.shortTitle,
+      mapa: Object.freeze({titulo: m.map.title, subtitulo: m.map.subtitle, clase: m.map.styleToken}),
+      clasificacion: Object.freeze({materia: m.classification.subject, tema: m.classification.topic, subtema: m.classification.subtopic, nivel: m.classification.level, dificultad: m.classification.difficulty}),
+      curriculum: CRIOS_CURRICULUM.createMissionReference(item.curriculumId),
+      narrativa: Object.freeze({ubicacion: m.narrative.location, objetivo: m.narrative.objective}),
+      tipoActividad: m.activity.type,
+      duracionEstimadaMinutos: m.activity.durationMinutes,
+      etiquetas: Object.freeze(m.activity.tags.slice()),
+      modulo: item.moduleId,
+      mensajeAria: p.presentation.ariaMessage,
+      ejemploProcedimiento: '',
+      unidad: JUEGOS_BASE[item.handlerId][1],
+      generar(aleatorio, variante) {
+        return {variant: variante, values: L.generar(formato, p.game, aleatorio), expected: L.esperado(formato, p.game), required: [], alternatives: [], hint: p.presentation.hint};
+      },
+      contenido(d) {
+        return {text: escaparTodo(p.presentation.statement), question: p.presentation.instructions, svg: '', game: L.contenidoJuego(formato, p.game, p.presentation, d.values)};
+      }
+    });
+  }
+
   fuentes.forEach((fuente) => fuente.list().forEach((item) => {
+    if (JUEGOS_BASE[item.handlerId]) { registrarJuegoBase(item); return; }
     if (item.handlerId === 'crios.game.penguin-colonies') { registrarMinijuego(item); return; }
     if (item.handlerId === 'crios.choice.declarative') { registrarOpcionMultiple(item); return; }
     const p = item.payload;

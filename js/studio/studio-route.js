@@ -465,6 +465,26 @@
       });
       screen.appendChild(make('p', 'studio-preview__note', 'Pingüinos de esta tanda, según su colonia (' + (game.penguins || []).length + ' en total, ' + plural(Number(game.mistakesAllowed || 0), 'error permitido', 'errores permitidos') + '):'));
       screen.appendChild(colonies);
+    } else if (content.game && content.game.kind === 'base-sequence') {
+      screen.appendChild(make('p', 'studio-preview__note', 'Orden correcto de los pasos (al alumno le aparecen mezclados):'));
+      var steps = make('ol', 'studio-preview__options');
+      content.game.steps.forEach(function(step){ steps.appendChild(make('li', '', step.text + (step.reveal ? ' · ' + step.reveal : ''))); });
+      screen.appendChild(steps);
+    } else if (content.game && content.game.kind === 'base-sort') {
+      screen.appendChild(make('p', 'studio-preview__note', 'Módulos y lo que va en cada uno (' + content.game.items.length + ' cosas para repartir):'));
+      var bins = make('ul', 'studio-preview__colonies');
+      content.game.bins.forEach(function(bin){
+        var item = make('li');
+        item.appendChild(make('strong', '', bin.label + ': '));
+        item.appendChild(document.createTextNode(content.game.items.filter(function(it){ return it.bin === bin.key; }).map(function(it){ return it.text; }).join(', ')));
+        bins.appendChild(item);
+      });
+      screen.appendChild(bins);
+    } else if (content.game && content.game.kind === 'base-escoba') {
+      screen.appendChild(make('p', 'studio-preview__note', 'Objetivo: ' + content.game.goalText + '. Manos del juego (' + content.game.rounds.length + '):'));
+      var rounds = make('ol', 'studio-preview__options');
+      content.game.rounds.forEach(function(r){ rounds.appendChild(make('li', '', 'Mano: ' + r.hand.text + ' · Mesa: ' + r.table.map(function(c){ return c.text; }).join(', '))); });
+      screen.appendChild(rounds);
     } else if (generated.expected !== undefined) {
       var unit = m.mission.unidad || '';
       var answer = make('p', 'studio-preview__answer');

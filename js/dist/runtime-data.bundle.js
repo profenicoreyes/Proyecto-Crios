@@ -57,7 +57,7 @@ const TAXONOMIA_CRIOS = (() => {
         etapas: ['ebi', 'ems'],
         temas: temas({
           movimiento: ['Movimiento', { velocidad: 'Velocidad y tiempo', aceleracion: 'Aceleración', caidaLibre: 'Caída libre' }],
-          dinamica: ['Fuerzas', { leyesNewton: 'Leyes de Newton', peso: 'Peso y masa', presion: 'Presión' }],
+          dinamica: ['Fuerzas', { leyesNewton: 'Leyes de Newton', peso: 'Peso y masa', presion: 'Presión', equilibrio: 'Equilibrio de traslación' }],
           energia: ['Energía y trabajo', { trabajo: 'Trabajo y potencia', calor: 'Calor y temperatura', conservacion: 'Conservación de la energía' }],
           electricidad: ['Electricidad y magnetismo', { circuitos: 'Circuitos eléctricos', ohm: 'Ley de Ohm', consumo: 'Consumo eléctrico' }],
           ondas: ['Ondas, luz y sonido', { sonido: 'Sonido', luz: 'Luz y óptica' }]
@@ -68,7 +68,7 @@ const TAXONOMIA_CRIOS = (() => {
         espacio: 'cientificoMatematico',
         etapas: ['ebi', 'ems'],
         temas: temas({
-          materia: ['Materia', { propiedades: 'Propiedades de la materia', densidad: 'Densidad', cambiosEstado: 'Cambios de estado' }],
+          materia: ['Materia', { propiedades: 'Propiedades de la materia', densidad: 'Densidad', cambiosEstado: 'Cambios de estado', sistemasMateriales: 'Sistemas materiales' }],
           atomo: ['Átomo y tabla periódica', { estructura: 'Estructura atómica', tabla: 'Tabla periódica', enlaces: 'Enlaces químicos' }],
           reacciones: ['Reacciones químicas', { ecuaciones: 'Ecuaciones químicas', estequiometria: 'Estequiometría', acidoBase: 'Ácidos y bases' }],
           soluciones: ['Soluciones', { concentracion: 'Concentración', solubilidad: 'Solubilidad' }]
@@ -79,7 +79,7 @@ const TAXONOMIA_CRIOS = (() => {
         espacio: 'cientificoMatematico',
         etapas: ['primaria', 'ebi', 'ems'],
         temas: temas({
-          celula: ['Célula', { estructura: 'Estructura celular', division: 'División celular' }],
+          celula: ['Célula', { estructura: 'Estructura celular', division: 'División celular', metabolismo: 'Metabolismo' }],
           ecosistemas: ['Ecosistemas', { tramasTroficas: 'Tramas tróficas', poblaciones: 'Poblaciones', biodiversidad: 'Biodiversidad' }],
           cuerpoHumano: ['Cuerpo humano y salud', { nutricion: 'Nutrición y energía', sistemas: 'Sistemas del cuerpo', salud: 'Salud y ambientes extremos', esi: 'Educación sexual integral' }],
           genetica: ['Genética y evolución', { herencia: 'Herencia', evolucion: 'Evolución' }]

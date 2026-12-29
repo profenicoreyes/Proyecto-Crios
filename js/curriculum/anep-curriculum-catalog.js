@@ -221,6 +221,62 @@
         verificadoComoVigente: '2026-12-19'
       }
     },
+    'anep-ems-fisica-t8-g2': {
+      referenceId: 'anep-ems-fisica-t8-g2',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EMS',
+      nivel: 'Educación Media Superior',
+      tramo: 8,
+      gradosSugeridos: [2],
+      subsistemas: ['DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Física',
+      eje: 'Mecánica',
+      contenido: 'Condición de equilibrio de traslación',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Media Superior (DGETP). Física Aplicada. Tramo 8 | 2.º grado',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '2.º grado EMS',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: '',
+        verificadoComoVigente: '2026-12-19'
+      }
+    },
+    'anep-ems-biologia-t8-g2': {
+      referenceId: 'anep-ems-biologia-t8-g2',
+      organismo: 'ANEP',
+      marcoCurricular: 'Marco Curricular Nacional',
+      nivelCodigo: 'EMS',
+      nivel: 'Educación Media Superior',
+      tramo: 8,
+      gradosSugeridos: [2],
+      subsistemas: ['DGES', 'DGETP'],
+      componente: 'Alfabetizaciones fundamentales',
+      espacioCurricular: 'Científico matemático',
+      unidadCurricular: 'Biología',
+      eje: 'Célula y metabolismo',
+      contenido: 'Anabolismo y catabolismo',
+      tipoContenido: 'Referencia general: falta verificar la página del programa',
+      competenciasEspecificas: [],
+      criteriosDeLogro: [],
+      fuenteOficial: {
+        sourceId: 'ANEP_PROGRAMAS_INDICE_2026',
+        documento: 'Programa de Educación Media Superior. Biología. 2.º grado',
+        edicion: 'Vigente 2026',
+        gradoReferencia: '2.º grado EMS',
+        paginaReferencia: null,
+        seccionReferencia: 'Índice de programas de ANEP',
+        url: '',
+        verificadoComoVigente: '2026-12-19'
+      }
+    },
     'anep-ems-fisica-t7-g1': {
       referenceId: 'anep-ems-fisica-t7-g1',
       organismo: 'ANEP',

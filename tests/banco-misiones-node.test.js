@@ -4,7 +4,7 @@ const repo=process.argv[2]||path.resolve(__dirname,'..');
 let total=0,failed=0;function ok(v,m){total++;if(!v){failed++;console.error('FAIL '+m)}}function eq(a,b,m){ok(JSON.stringify(a)===JSON.stringify(b),m+' expected='+JSON.stringify(b)+' actual='+JSON.stringify(a))}
 global.window=global;
 function load(f,extra){vm.runInThisContext(fs.readFileSync(path.join(repo,f),'utf8')+(extra||''),{filename:f});}
-['js/runtime/missions/published-mission-spec.js','js/runtime/missions/safe-expression.js','js/runtime/missions/mission-handler-registry.js','js/runtime/missions/declarative-area-handler.js','js/runtime/missions/declarative-choice-handler.js','js/runtime/missions/penguin-colonies-handler.js','js/runtime/missions/mission-materializer.js','js/runtime/missions/mission-handlers-api.js',
+['js/runtime/missions/published-mission-spec.js','js/runtime/missions/safe-expression.js','js/runtime/missions/mission-handler-registry.js','js/runtime/missions/declarative-area-handler.js','js/runtime/missions/declarative-choice-handler.js','js/runtime/missions/penguin-colonies-handler.js','js/runtime/minigames/base-games-logic.js','js/runtime/missions/base-games-handler.js','js/runtime/missions/mission-materializer.js','js/runtime/missions/mission-handlers-api.js',
  'js/curriculum/anep-curriculum-catalog.js','js/curriculum/anep-oferta-educativa.js'].forEach(f=>load(f));
 load('js/nucleo/registro-misiones.js','\n;window.REGISTRO_MISIONES=REGISTRO_MISIONES;window.elegirAlAzar=elegirAlAzar;');
 load('js/datos/taxonomia.js','\n;window.TAXONOMIA_CRIOS=TAXONOMIA_CRIOS;');
@@ -45,7 +45,10 @@ items.forEach(item=>{
 // Varias listas: la bengala está en Matemática 9.º, Matemática 1.º EMS y Física 1.º EMS.
 const bengala=B.get('bk-bengala-rescate').banco.ubicaciones.map(u=>u.materia+':'+u.tema+':'+u.nivel+u.grados.join(','));
 eq(bengala,['matematica:funciones-cuadraticas:EBI9','matematica:funciones-cuadraticas:EMS1','fisica:movimiento:EMS1'],'bengala appears in three lists');
-eq(B.temasDe('matematica').map(t=>t.id),['areas','funciones-cuadraticas'],'math topics');
+eq(B.temasDe('matematica').map(t=>t.id),['areas','funciones-cuadraticas','ecuaciones','fracciones'],'math topics');
+// Cada tema tiene al menos una misión, y cada formato del banco se usa.
+Object.keys(B.temas).forEach(mat=>B.temasDe(mat).forEach(t=>ok(items.some(m=>m.banco.ubicaciones.some(u=>u.materia===mat&&u.tema===t.id)),mat+' · '+t.id+' has missions')));
+Object.keys(B.formatos).forEach(f=>ok(items.some(m=>m.banco.formato===f),'format '+f+' is used'));
 // Una campaña con todo el lote pasa la validación de publicación de Studio.
 const adapter=window.CRIOS_STUDIO_MISSION_SPEC_ADAPTER.createStudioMissionSpecAdapter({runtime,catalog:specs});
 const pub=adapter.validateAndAdapt({misiones:items.map(m=>({id:m.missionId})),finalEvaluation:{responseType:'NUMERIC_WITH_PROCEDURE',rngPolicy:'SEEDED_SEQUENCE_V1',unit:'código',instruction:'Sumen los valores.',adjustments:[{name:'extra',operation:'add',values:[1,2]},{name:'menos',operation:'subtract',values:[1]}]}});
