@@ -470,3 +470,51 @@ body{
   .studio-route{position:relative}
   .studio-guide__base{top:16px}
 }
+
+/* ---------- Misiones propias del docente ---------- */
+.studio-guide__own{padding:16px 18px;border-radius:16px;border:1px dashed rgba(255,182,46,.6);background:rgba(255,182,46,.06);display:flex;flex-direction:column;gap:10px}
+.studio-guide__own-title{margin:0;font-size:1.1rem;color:var(--warn)}
+.studio-guide__own-help{margin:0;color:var(--muted);font-size:.9rem}
+.studio-guide__own-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.studio-guide__own-format{display:flex;gap:10px;align-items:flex-start;text-align:left;padding:12px;border-radius:12px;border:1px solid var(--line);background:rgba(8,27,40,.8);color:var(--text);cursor:pointer;font:inherit}
+.studio-guide__own-format:hover,.studio-guide__own-format:focus-visible{border-color:var(--warn);outline:none}
+.studio-guide__own-icon{font-size:1.5rem}
+.studio-guide__own-text{display:flex;flex-direction:column;gap:4px;font-size:.82rem;color:var(--muted)}
+.studio-guide__own-text strong{color:var(--text);font-size:.95rem}
+.studio-guide__own-sub{margin:4px 0 0;font-size:.9rem}
+.studio-guide__own-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.studio-guide__own-item{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.studio-guide__own-item span{flex:1 1 200px}
+.tm-dialog{width:min(980px,calc(100vw - 24px));max-height:calc(100vh - 32px);padding:0;border:1px solid rgba(120,221,255,.45);border-radius:18px;background:#071a27;color:var(--text);box-shadow:0 24px 70px rgba(0,0,0,.55);overflow:auto}
+.tm-dialog::backdrop{background:rgba(2,8,14,.72)}
+.tm-panel{display:flex;flex-direction:column;gap:14px;padding:18px 22px 22px}
+.tm-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.tm-title{margin:0;font-size:1.25rem;color:var(--ice)}
+.tm-section{margin:0;padding:12px 14px 14px;border:1px solid var(--line);border-radius:14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.tm-section legend{padding:0 6px;font-weight:800;color:var(--ice)}
+.tm-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;flex:1;min-width:0}
+.tm-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tm-label{font-size:.78rem;font-weight:700;color:var(--muted)}
+.tm-help{margin:0;font-size:.82rem;color:var(--muted)}
+.tm-input{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:rgba(4,11,20,.7);color:var(--text);font:inherit}
+.tm-input:focus{outline:2px solid var(--cyan);outline-offset:1px}
+.tm-sub{margin:6px 0 0;font-size:.9rem}
+.tm-row{display:flex;gap:10px;align-items:flex-end;padding:8px;border-radius:10px;background:rgba(255,255,255,.03)}
+.tm-num{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);font-weight:900;align-self:center}
+.tm-row-tools{display:flex;gap:4px}
+.tm-round{padding:10px;border-radius:12px;border:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.tm-round-head{display:flex;justify-content:space-between;align-items:center}
+.tm-cards{display:flex;flex-wrap:wrap;gap:8px}
+.tm-card-wrap{display:flex;flex-direction:column;gap:4px;align-items:flex-end}
+.tm-card{display:flex;flex-direction:column;gap:6px;width:150px;padding:8px;border-radius:10px;background:rgba(244,251,255,.06);border:1px solid var(--line)}
+.tm-card.is-hand{background:rgba(255,233,184,.12);border-color:rgba(255,182,46,.6)}
+.tm-card-preview{font-weight:900;font-size:1.1rem;text-align:center}
+.tm-problems{padding:10px 14px;border-radius:12px;border:1px solid var(--warn);background:rgba(255,182,46,.08)}
+.tm-problems.is-ok{border-color:var(--ok);background:rgba(68,224,139,.1);color:var(--ok);font-weight:700}
+.tm-problems p{margin:0}
+.tm-problems ul{margin:6px 0 0;padding-left:20px}
+.tm-problems-head{font-weight:800}
+.tm-actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end}
+.tm-stage{padding:16px;border-radius:14px;background:#0b1d2c;border:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.tm-stage-text{margin:0;line-height:1.5}
+@media (max-width:640px){.tm-row{flex-wrap:wrap}.tm-row-tools{width:100%;justify-content:flex-end}}

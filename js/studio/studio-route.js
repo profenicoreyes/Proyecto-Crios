@@ -301,6 +301,7 @@
     if (!box) return;
     box.innerHTML = '';
     var list = pool(4);
+    renderTeacherMissions(box);
     if (!list.length) {
       box.appendChild(make('p', 'studio-guide__empty', 'Todavía no hay misiones para esa elección. Volvé a un campamento anterior para elegir otro tema o grado.'));
     }
@@ -331,6 +332,17 @@
       toggle.setAttribute('aria-label', (on ? 'Quitar ' : 'Agregar ') + m.name + (on ? ' de la campaña' : ' a la campaña'));
       toggle.addEventListener('click', function(){ toggleMission(m); });
       actions.appendChild(preview);
+      var teacher = window.CRIOS_TEACHER_MISSIONS;
+      var bancoNuevo = window.CRIOS_BANCO_MISIONES;
+      var bankItem = teacher && bancoNuevo ? bancoNuevo.get(m.id) : null;
+      if (teacher && bankItem && teacher.formatoDeHandler(bankItem.handlerId)) {
+        var adjust = make('button', 'btn studio-btn small secondary', 'Ajustar');
+        adjust.type = 'button';
+        adjust.title = 'Hacer una copia propia de esta misión y cambiarle lo que quieras';
+        adjust.setAttribute('aria-label', 'Ajustar ' + m.name + ': hacer una copia propia');
+        adjust.addEventListener('click', function(){ openTeacherEditor(teacher.desdeBanco(bankItem)); });
+        actions.appendChild(adjust);
+      }
       actions.appendChild(toggle);
       card.appendChild(actions);
       box.appendChild(card);
@@ -351,6 +363,59 @@
       toggleBank.setAttribute('aria-expanded', bankOpen ? 'true' : 'false');
       toggleBank.textContent = bankOpen ? 'Cerrar el banco anterior' : 'Ver el banco anterior (misiones viejas, con filtros)';
     }
+  }
+
+  // ---------- Misiones propias del docente (vacías o ajustadas del banco) ----------
+  function openTeacherEditor(modelo){
+    var editor = window.CRIOS_TEACHER_MISSION_EDITOR;
+    if (!editor || !modelo) return;
+    editor.open(modelo, {onSave: function(mision, editing){
+      var draft = draftApi(), actions = window.CRIOS_CAMPAIGN_ACTIONS;
+      if (editing && draft && typeof draft.reemplazarMision === 'function') draft.reemplazarMision(mision.id, mision);
+      else if (actions) actions.agregarMision(mision);
+      refreshStudio();
+      renderAll();
+    }});
+  }
+  function renderTeacherMissions(box){
+    var teacher = window.CRIOS_TEACHER_MISSIONS;
+    if (!teacher || !window.CRIOS_TEACHER_MISSION_EDITOR) return;
+    var section = make('section', 'studio-guide__own');
+    section.appendChild(make('h3', 'studio-guide__own-title', 'Armá tu propia misión'));
+    section.appendChild(make('p', 'studio-guide__own-help', 'Elegí un juego y cargale tus preguntas. Queda guardada en esta campaña y la podés volver a usar desde Mis campañas. También podés tocar Ajustar en una misión del banco para partir de ella.'));
+    var buttons = make('div', 'studio-guide__own-buttons');
+    Object.keys(teacher.FORMATOS).forEach(function(f){
+      var info = teacher.FORMATOS[f];
+      var b = make('button', 'studio-guide__own-format');
+      b.type = 'button';
+      b.appendChild(make('span', 'studio-guide__own-icon', info.icono));
+      var t = make('span', 'studio-guide__own-text');
+      t.appendChild(make('strong', '', info.nombre + ' (vacía)'));
+      t.appendChild(make('span', '', info.queEs));
+      b.appendChild(t);
+      b.addEventListener('click', function(){ openTeacherEditor(teacher.vacia(f)); });
+      buttons.appendChild(b);
+    });
+    section.appendChild(buttons);
+    var mine = draftMissions().filter(function(m){ return teacher.esDelDocente(m); });
+    if (mine.length) {
+      section.appendChild(make('h4', 'studio-guide__own-sub', 'Tus misiones en esta campaña'));
+      var ul = make('ul', 'studio-guide__own-list');
+      mine.forEach(function(m){
+        var li = make('li', 'studio-guide__own-item');
+        li.appendChild(make('span', '', (m.banco && m.banco.icono ? m.banco.icono + ' ' : '') + m.titulo + ' · ' + (m.banco ? m.banco.formatoNombre : '')));
+        var edit = make('button', 'btn studio-btn small secondary', 'Editar');
+        edit.type = 'button';
+        edit.addEventListener('click', function(){ openTeacherEditor(teacher.desdeBorrador(m)); });
+        var remove = make('button', 'btn studio-btn small danger', 'Quitar');
+        remove.type = 'button';
+        remove.addEventListener('click', function(){ var a = window.CRIOS_CAMPAIGN_ACTIONS; if (a) a.quitarMision(m.id); refreshStudio(); renderAll(); });
+        li.appendChild(edit); li.appendChild(remove);
+        ul.appendChild(li);
+      });
+      section.appendChild(ul);
+    }
+    box.appendChild(section);
   }
 
   // ---------- Vista previa: el ejercicio tal como lo genera el juego ----------

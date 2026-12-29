@@ -861,5 +861,6 @@
     return deepFreeze({ status: 'compatible', compatible: true, label, nivelCodigo, nivel: nombresNivel[0], tramo, gradosSugeridos: grados.slice().sort((a, b) => a - b), subsistemas, unidadCurricular, sourceIds });
   }
 
-  window.CRIOS_CURRICULUM = deepFreeze({ version: VERSION, sourceId: SOURCE_ID, tramos: TRAMOS, getReference, createMissionReference, validateMissionReference, deriveCampaignReference, gradeLabel });
+  function listReferences() { return Object.keys(REFERENCES).map(getReference); }
+  window.CRIOS_CURRICULUM = deepFreeze({ version: VERSION, sourceId: SOURCE_ID, tramos: TRAMOS, getReference, listReferences, createMissionReference, validateMissionReference, deriveCampaignReference, gradeLabel });
 })();

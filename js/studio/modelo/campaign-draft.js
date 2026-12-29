@@ -125,6 +125,19 @@
     return { ok: true };
   }
 
+  // Cambia una misión por otra en el mismo lugar (misiones que arma el docente).
+  // Conserva la nota docente.
+  function reemplazarMision(id, mision) {
+    const mid = normalizeId(id);
+    const index = (_draft.misiones || []).findIndex(item => item && String(item.id) === mid);
+    if (index === -1 || !mision || typeof mision !== 'object') return { ok: false, motivo: 'no_encontrado' };
+    const copy = safeClone(mision);
+    copy.notaDocente = _draft.misiones[index].notaDocente || '';
+    _draft.misiones[index] = copy;
+    syncBaseLayout();
+    return { ok: true };
+  }
+
   function establecerMissionSpec(id, spec) {
     const mid = normalizeId(id);
     const mission = (_draft.misiones || []).find(item => item && String(item.id) === mid);
@@ -258,6 +271,7 @@
     obtenerEscenario,
     establecerEscenario,
     establecerMissionSpec,
+    reemplazarMision,
     obtenerMissionSpec,
     establecerNotaMision,
     obtenerNotaMision,
